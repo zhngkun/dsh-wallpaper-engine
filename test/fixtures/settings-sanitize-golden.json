@@ -68,10 +68,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -212,7 +213,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -275,10 +287,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -416,7 +429,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -485,6 +509,7 @@
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -492,7 +517,7 @@
           "filePreview": "inherit",
           "hoverCard": "inherit"
         },
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "settingsWindowTransparency": 100,
         "settingsWindowBlur": 60,
         "conversationColor": "#ffffff",
@@ -638,7 +663,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": "__null__"
     },
@@ -708,6 +744,7 @@
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -715,7 +752,7 @@
           "filePreview": "inherit",
           "hoverCard": "inherit"
         },
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "settingsWindowTransparency": 100,
         "settingsWindowBlur": 60,
         "conversationColor": "#ffffff",
@@ -861,7 +898,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": "__null__"
     },
@@ -931,6 +979,7 @@
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -938,7 +987,7 @@
           "filePreview": "inherit",
           "hoverCard": "inherit"
         },
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "settingsWindowTransparency": 100,
         "settingsWindowBlur": 60,
         "conversationColor": "#ffffff",
@@ -1084,7 +1133,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": "__null__"
     },
@@ -1155,10 +1215,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -1299,7 +1360,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -1362,10 +1434,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -1503,7 +1576,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -1630,10 +1714,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -1774,7 +1859,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -1837,10 +1933,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -1978,7 +2075,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -2150,10 +2258,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -2294,7 +2403,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -2357,10 +2477,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -2498,7 +2619,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -2569,10 +2701,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -2713,7 +2846,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -2776,10 +2920,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -2917,7 +3062,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -3002,10 +3158,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -3146,7 +3303,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -3209,10 +3377,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -3350,7 +3519,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -3435,10 +3615,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -3579,7 +3760,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -3642,10 +3834,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -3783,7 +3976,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -3855,10 +4059,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -3999,7 +4204,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -4062,10 +4278,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -4203,7 +4420,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -4280,10 +4508,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -4424,7 +4653,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -4487,10 +4727,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -4628,7 +4869,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -4702,10 +4954,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -4846,7 +5099,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -4909,10 +5173,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -5050,7 +5315,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -5131,10 +5407,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -5275,7 +5552,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -5338,10 +5626,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -5479,7 +5768,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -5617,10 +5917,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -5769,7 +6070,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -5853,10 +6165,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -5998,7 +6311,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -6068,10 +6392,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -6212,7 +6537,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -6275,10 +6611,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -6416,7 +6753,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -6486,10 +6834,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -6630,7 +6979,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "wallpaper-42",
@@ -6693,10 +7053,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -6834,7 +7195,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     },
     {
@@ -6905,10 +7277,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -7049,7 +7422,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       },
       "host": {
         "id": "",
@@ -7112,10 +7496,11 @@
         "titlebarGlass": false,
         "thinkingGlass": false,
         "thinkingNative": false,
-        "settingsVersion": 8,
+        "settingsVersion": 10,
         "glassMode": {
           "sidebar": "inherit",
           "sidebarContent": "inherit",
+          "capsule": "inherit",
           "settingsWindow": "inherit",
           "conversation": "inherit",
           "thinkingTrigger": "inherit",
@@ -7253,7 +7638,18 @@
         "assistantBubblePadX": 18,
         "assistantBubbleBorder": true,
         "assistantBubbleShadow": true,
-        "assistantBubbleMaxWidth": 0
+        "assistantBubbleMaxWidth": 0,
+        "codeBannerNative": false,
+        "codeBannerUnstick": false,
+        "glassGlareShape": "wide",
+        "glassGlareScale": 100,
+        "glassGlareBrightness": 100,
+        "sceneRenderQuality": "auto",
+        "sceneRenderDpr": 1,
+        "glassBetaStatusDock": true,
+        "glassSettingsCardsClear": false,
+        "glassSettingsWindowClear": false,
+        "glassScheme": "dark"
       }
     }
   ]

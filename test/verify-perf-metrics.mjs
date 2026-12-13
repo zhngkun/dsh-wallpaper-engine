@@ -15,6 +15,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { clientText as clientFamilyText } from './tools/src-scope.mjs';
+import { stripComments } from './tools/js-text.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -45,6 +46,29 @@ check('忙循环后 CPU% > 0 且有限',
   Number.isFinite(warm.cpu) && warm.cpu > 0, 'cpu=' + warm.cpu);
 resetPerfMetrics();
 check('重置后回到无基线状态', snapshot().cpu === 0);
+
+// 墙上钟回拨 / 休眠唤醒 / NTP 校时会把读数带偏：分母必须是单调时钟
+// （process.hrtime.bigint），不能是 Date.now()。
+// ⚠️ 判据针对**代码**：先剥注释（本仓纪律，见 adr/0007），否则源码里那句
+//    "为什么不能用 Date.now()" 的说明本身就会让这条判红。
+{
+  const perfCode = stripComments(read('lib/perf-metrics.js'));
+  check('CPU 分母用单调时钟（代码里不含 Date.now()）',
+    !/Date\.now\(\)/.test(perfCode) && /hrtime\.bigint\(\)/.test(perfCode));
+  check('读数有下限钳制（负数不可达）', /Math\.max\(\s*0\s*,/.test(perfCode));
+  // 行为面：连采多拍（跨过可能的毫秒边界），每一拍都必须是有限非负数。
+  resetPerfMetrics();
+  const beats = [];
+  for (let i = 0; i < 5; i += 1) {
+    snapshot();
+    const until = Date.now() + 12;
+    while (Date.now() < until) { /* 忙循环 */ }
+    beats.push(snapshot().cpu);
+  }
+  check('连采 5 拍：每一拍都是有限非负数',
+    beats.every((v) => Number.isFinite(v) && v >= 0), 'beats=' + beats.map((v) => v.toFixed(1)).join(','));
+}
+resetPerfMetrics();
 
 // ── 2. 路由：/diag-log?perf= 回 CPU 快照，普通诊断不受影响 ─────────────────
 {
@@ -134,7 +158,9 @@ check('perf 岛以组件方式挂载（hooks 不落到外层页签组件上）',
   && !/render:\s*renderPerfIsland\b/.test(extPerf));
 check('悬浮窗有独立的 body 宿主与 React root（与 RopeDock 同款）',
   /const PERF_FLOAT_HOST_ID = "dsh-wallpaper-engine-perf-float"/.test(extPerf)
-  && clientText.includes('ReactDOM.createRoot(host)')
+  && clientText.includes('ReactDOMClient.createRoot(host)')
+  && clientText.includes('require("react-dom/client")')
+  && clientText.includes('catch { return ReactDOM; }')
   && clientText.includes('React.createElement(PerfFloat, null)')
   && clientText.includes('document.getElementById(PERF_FLOAT_HOST_ID)'));
 check('关掉监控总开关时顺手关掉悬浮窗（不留空壳）',
@@ -279,18 +305,20 @@ check('英文词条覆盖性能监控模块与悬浮窗的新文案', missingI18
 
 const extCss = read('src/styles/ext.js');
 check('浮窗在玻璃门内用中性霜面 + 浮层模糊（不常驻 backdrop-filter）',
-  /body\[data-we-glass-floaters\] \.we-perf-float \{[\s\S]{0,900}backdrop-filter: blur\(calc\(var\(--we-floaters-blur\) \* 1\.6\)\) saturate\(1\.25\)/.test(extCss)
-  && /var\(--we-panel-color/.test(extCss.slice(extCss.indexOf('body[data-we-glass-floaters] .we-perf-float'))));
+  // v10：浮窗规则带 `:not([data-we-off-floaters])` 排他门（关闭 = 回原生），
+  // 判据同时接受带门与不带门两种形态。
+  /body(?::not\(\[data-we-off-floaters\]\))?\[data-we-glass-floaters\] \.we-perf-float \{[\s\S]{0,900}backdrop-filter: blur\(calc\(var\(--we-floaters-blur\) \* 1\.6\)\) saturate\(1\.25\)/.test(extCss)
+  && /var\(--we-panel-color/.test(extCss.slice(extCss.search(/body(?::not\(\[data-we-off-floaters\]\))?\[data-we-glass-floaters\] \.we-perf-float/))));
 
 const presetFiles = ['factory-author', 'factory-author-new', 'factory-default', 'factory-frosted', 'factory-night',
-  'factory-readable', 'factory-vivid', 'purple-mood'];
+  'factory-light-wallpaper', 'factory-vivid', 'purple-mood'];
 const missingPreset = presetFiles.filter((n) => {
   try {
     const values = JSON.parse(read('lib/glass-presets/' + n + '.json')).values;
     return values.perfEnabled !== false || values.perfFloat !== false;
   } catch { return true; }
 });
-check('八套内置预设都回填 perfEnabled / perfFloat:false', missingPreset.length === 0,
+check('出厂预设都回填 perfEnabled / perfFloat:false', missingPreset.length === 0,
   'missing=' + missingPreset.join(','));
 
 if (failed) {

@@ -1,6 +1,6 @@
 /**
- * panel-tabs.js — 面板页签的**渲染器**（七个域：壁纸 / 外观 / 吉祥物 / 效果 / 声音 / 高级 / 关于，
- * 再加一个**模块容器**「扩展」；组合成六页签 壁纸库 / 外观 / 播放 / 系统 / 扩展 / 关于，
+ * panel-tabs.js — 面板页签的**渲染器**（域：壁纸 / 外观 / 吉祥物 / 效果 / 声音 / 高级 / 关于，
+ * 再加一个**模块容器**「扩展」；组合成页签 壁纸库 / 外观 / 播放 / 系统 / 扩展 / 关于，
  * 装配点见 src/client.js 的 renderActiveTab）。
  *
  * 为什么单独一个文件：这些渲染器**读**面板状态、**调**面板处理器，但自己不持有状态 ——
@@ -102,34 +102,43 @@ function weComponentVisibleOf(components, name) {
     return { themeNow, betaOn, glassLocked, glassReason, betaLocked, betaReason };
   }
 
-  function renderAppearanceSubTabBar(ctx) {
-    const { appearanceSubTab, onAppearanceSubTab, surface, sel, onResetModule } = ctx;
-    if (!appearanceSubTab || appearanceSubTab === "all" || typeof onAppearanceSubTab !== "function") return null;
-    const isSidebar = surface === "sidebar";
-    const locks = weAppearanceTabLocks(sel);
-    const betaOn = locks.betaOn;
-    const effectiveTab = ((appearanceSubTab === "glass" && locks.glassLocked)
-      || (appearanceSubTab === "beta" && locks.betaLocked))
-      ? "theme"
-      : appearanceSubTab;
-    const tabs = [
-      { id: "theme", label: isSidebar ? weT("主题配色") : weT("主题与配色") },
-      { id: "glass", label: isSidebar ? weT("玻璃圆角") : weT("液态玻璃与圆角"), locked: locks.glassLocked, lockReason: locks.glassReason },
-      { id: "typography", label: isSidebar ? weT("字体排版") : weT("字体与排版") },
-      { id: "beta", label: isSidebar ? "Beta" : weT("Beta 实验室"), isBeta: true, locked: locks.betaLocked, lockReason: locks.betaReason },
-    ];
+  // ── 通用分段 bar（Prismux 玻璃分段导航）──────────────────────────────────────
+  // 外观页四档与壁纸页三档**共用同一个** tablist：两份几乎一样的 tablist 会各自漂移
+  // （类名 / aria / 锁定态 / 紧凑形态各改一处就分叉），所以抽成一件，调用方只回答
+  // "有哪些档、哪档亮、点下去做什么"。
+  //
+  // opts：
+  //   ariaLabel  tablist 的可读名（中文；进 aria-label）
+  //   tabs       [{ id, label, locked?, lockReason?, isBeta? }]（锁定档由调用方先折算当前档）
+  //   active     当前档 id
+  //   onSelect   (id) => void；缺省 = 点了没动作（纯展示形态）
+  //   isSidebar  侧栏紧凑形态（等分网格；列数取 opts.cols，缺省 = 档数）
+  //   betaOn     Beta 档右上角绿点（只有外观页用）
+  //   actions    右侧动作区（设置页的「恢复默认」；侧栏不传）
+  function wePmxSubBar(opts) {
+    const o = opts || {};
+    const tabs = Array.isArray(o.tabs) ? o.tabs : [];
+    const isSidebar = o.isSidebar === true;
+    const onSelect = typeof o.onSelect === "function" ? o.onSelect : null;
+    const betaOn = o.betaOn === true;
+    const cols = Number(o.cols) > 0 ? Number(o.cols) : tabs.length;
+    // 紧凑态的列数由**档数**决定（外观 4 / 壁纸 3）：写死 4 列会让三档的 bar 空出半格。
+    const gridStyle = isSidebar && cols > 0
+      ? { "--we-pmx-subtabs-cols": String(cols) }
+      : undefined;
     return React.createElement("div", {
       className: "we-pmx-subbar" + (isSidebar ? " is-compact" : ""),
-      key: "appearance-subbar",
+      key: o.key,
     },
       React.createElement("div", {
         className: "we-pmx-subtabs",
         role: "tablist",
-        "aria-label": weT("外观子分区"),
+        "aria-label": o.ariaLabel || "",
+        style: gridStyle,
       },
         tabs.map((t) => {
           const locked = t.locked === true;
-          const active = !locked && effectiveTab === t.id;
+          const active = !locked && o.active === t.id;
           return React.createElement("button", {
             key: t.id,
             type: "button",
@@ -143,7 +152,7 @@ function weComponentVisibleOf(components, name) {
               + (locked ? " is-locked" : "")
               + (t.isBeta ? " is-beta" : "")
               + (t.isBeta && betaOn && !locked ? " is-beta-on" : ""),
-            onClick: () => { if (!locked) onAppearanceSubTab(t.id); },
+            onClick: () => { if (!locked && onSelect) onSelect(t.id); },
           },
             locked && React.createElement("svg", {
               className: "we-pmx-subtab-lock",
@@ -165,20 +174,50 @@ function weComponentVisibleOf(components, name) {
           );
         }),
       ),
-      !isSidebar && typeof onResetModule === "function" && React.createElement("div", { className: "we-pmx-subbar-actions" },
-        React.createElement("button", {
-          type: "button",
-          className: "we-picker__btn we-pmx-subbar-btn",
-          title: weT("把当前外观子分区的参数恢复为默认值"),
-          onClick: () => {
-            if (effectiveTab === "theme") { onResetModule("theme"); onResetModule("uiColor"); }
-            else if (effectiveTab === "glass") { onResetModule("glass"); onResetModule("detail"); onResetModule("corners"); }
-            else if (effectiveTab === "typography") { onResetModule("font"); }
-            else if (effectiveTab === "beta") { onResetModule("theme"); onResetModule("glass"); }
-          },
-        }, weT("恢复默认")),
-      ),
+      o.actions || null,
     );
+  }
+
+  function renderAppearanceSubTabBar(ctx) {
+    const { appearanceSubTab, onAppearanceSubTab, surface, sel, onResetModule } = ctx;
+    if (!appearanceSubTab || appearanceSubTab === "all" || typeof onAppearanceSubTab !== "function") return null;
+    const isSidebar = surface === "sidebar";
+    const locks = weAppearanceTabLocks(sel);
+    const betaOn = locks.betaOn;
+    const effectiveTab = ((appearanceSubTab === "glass" && locks.glassLocked)
+      || (appearanceSubTab === "beta" && locks.betaLocked))
+      ? "theme"
+      : appearanceSubTab;
+    const tabs = [
+      { id: "theme", label: isSidebar ? weT("主题配色") : weT("主题与配色") },
+      { id: "glass", label: isSidebar ? weT("玻璃圆角") : weT("液态玻璃与圆角"), locked: locks.glassLocked, lockReason: locks.glassReason },
+      { id: "typography", label: isSidebar ? weT("字体排版") : weT("字体与排版") },
+      { id: "beta", label: isSidebar ? "Beta" : weT("Beta 实验室"), isBeta: true, locked: locks.betaLocked, lockReason: locks.betaReason },
+    ];
+    return wePmxSubBar({
+      key: "appearance-subbar",
+      ariaLabel: weT("外观子分区"),
+      tabs,
+      active: effectiveTab,
+      isSidebar,
+      betaOn,
+      onSelect: (id) => onAppearanceSubTab(id),
+      actions: !isSidebar && typeof onResetModule === "function"
+        ? React.createElement("div", { className: "we-pmx-subbar-actions" },
+          React.createElement("button", {
+            type: "button",
+            className: "we-picker__btn we-pmx-subbar-btn",
+            title: weT("把当前外观子分区的参数恢复为默认值"),
+            onClick: () => {
+              if (effectiveTab === "theme") { onResetModule("theme"); onResetModule("uiColor"); }
+              else if (effectiveTab === "glass") { onResetModule("glass"); onResetModule("detail"); onResetModule("corners"); }
+              else if (effectiveTab === "typography") { onResetModule("font"); }
+              else if (effectiveTab === "beta") { onResetModule("theme"); onResetModule("glass"); }
+            },
+          }, weT("恢复默认")),
+        )
+        : null,
+    });
   }
 
   function renderAppearanceTab(ctx) {
@@ -197,11 +236,24 @@ function weComponentVisibleOf(components, name) {
         fontOpen: true,
       })
       : ctx;
+    // ⚠️ 这里**不**给 section.render 套 try/catch（#496 第一刀撤回过一版）：
+    //   缺键（如 ctx 少 themeColors）是契约错误，本仓的口径是「缺键大声抛」（ADR-0014 S5.1）——
+    //   套一层降级会把它变成一句安静的「这一节加载失败」，而 test/verify-fontset 的配对项正是
+    //   靠"缺 themeColors 必须抛"来证明上一条正断言不空转。卡死不是异常，兜也兜不住，
+    //   那种情况由 src/client/picker-tabs.js 的挂载看门狗负责「下一次别再自动进这一页」。
     const registered = wePanelSectionsOf("appearance")
       .filter((section) => section.id !== "glass")
       .map((section) => (
         React.createElement(React.Fragment, { key: section.id }, section.render(effectiveCtx))
       ));
+    // #514：玻璃的明暗档是隐藏高级项 —— 玻璃节需要知道「当前生效的三态模式」与
+    // 「宿主 theme 服务在不在」，据此决定那一行显不显示（非玻璃主题 / 无主题服务都隐藏）。
+    const glassCtxBase = {
+      themeMode: (typeof glassThemeCurrentMode === "function" && glassThemeCurrentMode())
+        || ((effectiveCtx.sel && (effectiveCtx.sel.themeMode === "light" || effectiveCtx.sel.themeMode === "dark"))
+          ? effectiveCtx.sel.themeMode : "glass"),
+      glassSchemeSupported: typeof glassThemeAvailable === "function" && glassThemeAvailable(),
+    };
     if (tabbed) {
       // 浅/深色模式下统一锁定「玻璃圆角」与「Beta」页签；玻璃态开启 Beta 时锁定「玻璃圆角」页签；
       // 停留在已锁定页签时自动回落至「主题配色」，不展示空占位页，且所有原参数保留不变。
@@ -214,14 +266,14 @@ function weComponentVisibleOf(components, name) {
       if (effectiveSubTab === "theme") {
         body = React.createElement(React.Fragment, null,
           renderAppearanceThemeSection(Object.assign({}, effectiveCtx, { themePart: "mode" })),
-          renderAppearanceGlassSection(Object.assign({}, effectiveCtx, { glassPart: "presets" })),
+          renderAppearanceGlassSection(Object.assign({}, effectiveCtx, glassCtxBase, { glassPart: "presets" })),
           renderAppearanceUiColorSection(effectiveCtx),
           renderAppearanceThemeSection(Object.assign({}, effectiveCtx, { themePart: "thinking" })),
         );
       } else if (effectiveSubTab === "glass") {
         // 分段模式下「边框」已并入「玻璃材质」、「市场吸顶条裁切」已并入「区域玻璃 → 高级与兼容」，避免孤立零散卡片。
         body = React.createElement(React.Fragment, null,
-          renderAppearanceGlassSection(Object.assign({}, effectiveCtx, { glassPart: "glass" })),
+          renderAppearanceGlassSection(Object.assign({}, effectiveCtx, glassCtxBase, { glassPart: "glass" })),
           renderAppearanceSidebarCornersSection(effectiveCtx),
         );
       } else if (effectiveSubTab === "typography") {
@@ -235,7 +287,7 @@ function weComponentVisibleOf(components, name) {
                 weT("字体排版需要「字体」子包；当前子包未启用或未加载。")),
             );
       } else if (effectiveSubTab === "beta") {
-        const betaZonesCard = renderAppearanceGlassSection(Object.assign({}, effectiveCtx, { glassPart: "betaZones" }));
+        const betaZonesCard = renderAppearanceGlassSection(Object.assign({}, effectiveCtx, glassCtxBase, { glassPart: "betaZones" }));
         body = typeof renderAppearanceBetaSection === "function"
           ? renderAppearanceBetaSection(effectiveCtx, betaZonesCard)
           : null;
@@ -247,7 +299,7 @@ function weComponentVisibleOf(components, name) {
     }
     return React.createElement(React.Fragment, null,
       renderAppearanceThemeSection(ctx),
-      renderAppearanceGlassSection(ctx),
+      renderAppearanceGlassSection(Object.assign({}, ctx, glassCtxBase)),
       renderAppearanceDetailSection(ctx),
       renderAppearanceSidebarCornersSection(ctx),
       renderAppearanceUiColorSection(ctx),
@@ -729,4 +781,6 @@ export {
   // （打包后同作用域）。导出它只为让**按文件 import 的守卫台架**能挂上真实现，
   // 不是新公共 API；bundle 侧无消费者（内联后同作用域）。
   moduleResetButton,
+  // 通用分段 bar（外观四档 / 壁纸三档共用）：同上，导出只为守卫台架能给**真实现**。
+  wePmxSubBar,
 };

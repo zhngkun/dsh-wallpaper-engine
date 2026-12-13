@@ -22,11 +22,12 @@
  * （源码现场改写，落在 `.test-cache/` 下，不动 `lib/`）；覆盖面地板在 G 段，写在 `if` 之外。
  * 临时名的跨模块契约（`atomicTmpPath` ↔ `cache-prune` 的孤儿清扫口径）在 C 段用真套件对钉。
  */
-import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createConfigKit } from '../lib/kernel/config.js';
 import { createTranscodeKit } from '../lib/media/transcode.js';
+import { freshDir } from './tools/fresh-dir.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ISO = join(ROOT, '.test-cache', 'config-store-guard');
@@ -41,8 +42,7 @@ function check (name, ok, detail) {
 }
 function section (t) { console.log('\n' + t); }
 
-rmSync(ISO, { recursive: true, force: true });
-mkdirSync(ISO, { recursive: true });
+freshDir(ISO);
 
 let dirSeq = 0;
 function dir (label) {
@@ -281,10 +281,11 @@ function writeCreatesParents (make, d) {
 section('A. 读永不抛：缺失 / 坏 JSON / 非对象（含 JSON 数组）⇒ {}');
 check('A1 readConfig 对缺失/坏 JSON/数字/字符串/null/数组 一律回 {}，正常对象原样', readNeverThrows(realKit, dir('a1')));
 
-// 变异锚点只钉 `const o = JSON.parse(…)` 这一行 —— 谓词行会随真修改形（upload-store 那次教训）。
+// 变异锚点只钉「解析 + 校验」那一行 —— 缓存/谓词行会随真修改形（upload-store 那次教训）。
+const PARSE_ANCHOR = 'const value = parseConfigObject(readFileSync(p, \'utf8\'));';
 const noValidation = await loadMutant('read-no-validation', (s) => s.replace(
-  'const o = JSON.parse(readFileSync(configPath(), \'utf8\'));',
-  'return JSON.parse(readFileSync(configPath(), \'utf8\'));'));
+  PARSE_ANCHOR,
+  'const value = JSON.parse(readFileSync(p, \'utf8\'));'));
 check('A2 负对照：变异体把解析结果原样返回 ⇒ 非对象 JSON 直通 ⇒ A1 判据判红',
   readNeverThrows(noValidation, dir('a2')) === false);
 
@@ -292,8 +293,8 @@ check('A3 数组账本上 `writeSettings` 必须真落盘（数组不是账本 �
   await arrayLedgerWriteLands(realKit, dir('a3')));
 
 const arrayNotRejected = await loadMutant('array-not-rejected', (s) => s.replace(
-  'const o = JSON.parse(readFileSync(configPath(), \'utf8\'));',
-  'const o = JSON.parse(readFileSync(configPath(), \'utf8\'));\n      if (Array.isArray(o)) return o;'));
+  PARSE_ANCHOR,
+  'const value = JSON.parse(readFileSync(p, \'utf8\'));\n      if (Array.isArray(value)) return value;'));
 check('A4 负对照：变异体删掉"数组不算账本"的裁决（数组直通）⇒ A1 与 A3 都判红',
   readNeverThrows(arrayNotRejected, dir('a4')) === false
   && await arrayLedgerWriteLands(arrayNotRejected, dir('a4b')) === false);

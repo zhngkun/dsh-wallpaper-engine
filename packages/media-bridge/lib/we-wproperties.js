@@ -123,9 +123,24 @@ export function extractWProperties(config, absWallpaperDir) {
   return { ok: false, reason: 'no-match' };
 }
 
-/** 读一个文本文件（不存在 / 读不动 ⇒ null，不抛）。 */
-function readTextOrNull(p) {
-  try { return readFileSync(p, 'utf8'); } catch { return null; }
+/**
+ * 文本文件按 (mtime, size) 缓存：`/props` 每次请求都会沿壁纸目录往上找 WE 安装根，
+ * 途中要读 `libraryfolders.vdf`（Steam 库表几乎不变，但旧实现每请求重读一次盘）。
+ * 上界很小：只缓存最近用到的几十个文件，防止长跑会话里路径种类无限增长。
+ */
+const TEXT_CACHE = new Map();
+const TEXT_CACHE_MAX = 32;
+function readTextCached(p) {
+  let st;
+  try { st = statSync(p); } catch { return null; }
+  if (!st.isFile()) return null;
+  const hit = TEXT_CACHE.get(p);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value;
+  let value;
+  try { value = readFileSync(p, 'utf8'); } catch { return null; }
+  TEXT_CACHE.set(p, { mtimeMs: st.mtimeMs, size: st.size, value });
+  while (TEXT_CACHE.size > TEXT_CACHE_MAX) TEXT_CACHE.delete(TEXT_CACHE.keys().next().value);
+  return value;
 }
 
 const dirNameOf = (p) => {
@@ -148,7 +163,7 @@ const baseNameOf = (p) => {
  * @param {(p:string)=>string|null} [reader] 文本读取（测试注入）
  * @returns {string[]}
  */
-export function candidateConfigPaths(absWallpaperDir, env = {}, reader = readTextOrNull) {
+export function candidateConfigPaths(absWallpaperDir, env = {}, reader = readTextCached) {
   const out = [];
   const seen = new Set();
   const push = (p) => {
@@ -188,6 +203,9 @@ export function candidateConfigPaths(absWallpaperDir, env = {}, reader = readTex
 
 /** config.json 的按 (mtime, size) 缓存：同一文件反复请求不重复解析（大文件实测 ~1MB）。 */
 const CONFIG_CACHE = new Map();
+// 键是 config.json 的绝对路径：正常只有「安装根 × 显示器配置」的少数几份，但配置文件
+// 被用户/WE 重建出不同路径时不设上限会一直留。只保留最近 32 份。
+const CONFIG_CACHE_MAX = 32;
 
 function readJsonCached(path) {
   let st;
@@ -198,6 +216,11 @@ function readJsonCached(path) {
   let value;
   try { value = JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
   CONFIG_CACHE.set(path, { mtimeMs: st.mtimeMs, size: st.size, value });
+  while (CONFIG_CACHE.size > CONFIG_CACHE_MAX) {
+    const oldest = CONFIG_CACHE.keys().next().value;
+    if (oldest === undefined) break;
+    CONFIG_CACHE.delete(oldest);
+  }
   return value;
 }
 

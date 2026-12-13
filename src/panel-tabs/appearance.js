@@ -10,6 +10,8 @@
       onResetModule, sel, surface,
       onChatVeil,
       onThemeMode,
+      onGlassScheme,
+      onGlassSettingsCardsClear, onGlassSettingsWindowClear,
       onToggleThinkingIndicator,
       onThinkingIndicatorMode, onThinkingIndicatorSize, onThinkingIndicatorPixelCrisp,
       onUploadThinkingGif, onResetThinkingGif,
@@ -22,10 +24,31 @@
       || ((sel.themeMode === "light" || sel.themeMode === "dark") ? sel.themeMode : "glass");
     const betaGlassLocked = themeMode === "glass" && sel.glassInnerCornersBeta === true;
     const glassUnavailable = typeof glassComponentAvailable === "function" && !glassComponentAvailable();
+    // #508：设置窗口逐面策略为「保留原生」时，新开关的两条 CSS 规则都不会匹配
+    //（对话框没有 data-we-surface-runtime）⇒ 不画这一行，避免留下点了没反应的死开关。
+    const settingsWindowNative = ((sel.glassSurfacePolicy || {})["settings-window"] || "auto") === "native";
+    const canClearCards = typeof onGlassSettingsCardsClear === "function";
+    const canClearWindow = typeof onGlassSettingsWindowClear === "function" && !settingsWindowNative;
     const chatVeilLocked = themeMode === "glass";
+    // #520：玻璃明暗档从「液态玻璃与圆角 → 高级与兼容」提到主题模式卡内。三个取值（跟随外观 /
+    // 深色 / 浅色）用开关表达不了 —— 旧预设缺键落 'auto' 时，开关的「关」会被读成 dark。
+    // 宿主没有 theme 服务时整行不画：没有服务就没有 id 可切，画出来是个点了没反应的死控件。
+    const glassScheme = (sel.glassScheme === "light" || sel.glassScheme === "auto") ? sel.glassScheme : "dark";
+    const showGlassScheme = themeMode === "glass" && typeof onGlassScheme === "function"
+      && (typeof glassThemeAvailable !== "function" || glassThemeAvailable());
     const showMode = !ctx.themePart || ctx.themePart === "mode";
     const showThinking = !ctx.themePart || ctx.themePart === "thinking";
     return React.createElement(React.Fragment, null,
+    showMode && !isSidebar && !glassUnavailable && themeMode === "glass"
+      && (canClearCards || canClearWindow)
+      && React.createElement("div", { className: "we-picker__section", key: "clear-settings-cards" },
+        canClearCards && switchRow(weT("透明设置卡片"), sel.glassSettingsCardsClear === true, onGlassSettingsCardsClear, {
+          hint: weT("去掉设置分组卡片的底色，透出设置窗口的玻璃。"),
+        }),
+        canClearWindow && switchRow(weT("透明设置窗底色"), sel.glassSettingsWindowClear === true, onGlassSettingsWindowClear, {
+          hint: weT("仅在壁纸引擎设置页去掉设置窗的底色与遮罩；雾化、折射与卡片底色仍按各自设置生效。壁纸较亮时文字对比度可能下降。"),
+        }),
+      ),
     // ── 卡 1：主题模式（Beta 玻璃态整卡红框打 × 封禁；普通玻璃态仅封禁对话区薄纱；参数原样保留）──
     showMode && React.createElement("div", {
       className: "we-picker__section we-theme-mode-card" + (betaGlassLocked ? " is-beta-card-locked" : ""),
@@ -47,6 +70,27 @@
         disabled: betaGlassLocked,
         onChange: betaGlassLocked ? () => {} : onThemeMode,
       }),
+      // #520：玻璃明暗（跟随外观 / 深色 / 浅色）收进主题模式卡内的「高级」折叠。
+      // #514 的源需求（不建议用户主动搓浅色玻璃，亮壁纸上可读性差）保留 ⇒ 不做成主控件；
+      // 但旧配置迁移 / 旧预设会落 auto，用户得能看见当前档、也能改回来 ⇒ 给折叠 + 一句警示。
+      showGlassScheme && React.createElement("details", { className: "we-picker__adv-fold", key: "glass-scheme-fold" },
+        React.createElement("summary", null, weT("高级")),
+        React.createElement("div", { className: "we-picker__adv-fold-body" },
+          React.createElement("div", { className: "we-picker__ctl we-picker__ctl--wrap" },
+            ctlText(weT("玻璃明暗"), weT("浅色玻璃很难处理可读性，不建议改用除非你知道自己在干什么")),
+            React.createElement("div", { className: "we-picker__seg" },
+              [["auto", weT("跟随外观")], ["dark", weT("深色")], ["light", weT("浅色")]].map(([id, label]) =>
+                React.createElement("button", {
+                  key: id,
+                  type: "button",
+                  className: "we-picker__btn we-picker__rate" + (glassScheme === id ? " we-picker__rate--active" : ""),
+                  "aria-pressed": glassScheme === id ? "true" : "false",
+                  onClick: () => onGlassScheme(id),
+                }, label)),
+            ),
+          ),
+        ),
+      ),
       glassUnavailable && React.createElement("div", { className: "we-picker__hint", key: "glass-row-off" },
         weT("玻璃子包未启用，玻璃主题不可用；当前按宿主浅色 / 深色偏好显示。")),
       typeof SliderRow === "function" && SliderRow(
@@ -86,10 +130,10 @@
   function renderAppearanceBetaSection(ctx, betaZonesCard) {
     const {
       sel, surface,
-      onGlassInnerCornersBeta, onGlassThemeBase,
+      onGlassInnerCornersBeta, onGlassBetaStatusDock, onGlassThemeBase,
       onGlassAlpha, onBlur, onGlassSheenStrength, onGlassFidelity, onBorder,
       onAccent, onGlassColor, onGlassDarkSeparate,
-      onGlassOptics,
+      onGlassOptics, onGlassGlareShape, onGlassGlareScale, onGlassGlareBrightness,
     } = ctx;
     const isSidebar = surface === "sidebar";
     const betaOn = sel.glassInnerCornersBeta === true;
@@ -154,6 +198,15 @@
             tooltip: weT("Beta 实验功能：开启后主内容区与对话画布切换为 Prismux 单层连续挖孔内圆角玻璃；关闭即恢复默认形态。"),
           },
         ),
+        betaOn && switchRow(
+          weT("底栏状态数据纳入玻璃"),
+          sel.glassBetaStatusDock !== false,
+          (e) => typeof onGlassBetaStatusDock === "function" && onGlassBetaStatusDock(e),
+          {
+            key: "glass-beta-status-dock",
+            hint: weT("将输入框下方的轮次、速率与上下文占用条纳入 Beta 底部连续玻璃外框（开启 Beta 时默认开）"),
+          },
+        ),
       ),
       // ── Beta 卡 2：全局玻璃预设（1:1 对标 Prismux：5 档预设 + 底图压暗 + 保真下限 + 强调色 + 玻璃底色）──
       React.createElement("div", {
@@ -208,34 +261,49 @@
                   }),
                 ),
               ),
-              typeof onGlassColor === "function" && React.createElement("div", { className: "we-beta-color-row", key: "beta-glass-color-row" },
-                React.createElement("span", { className: "we-picker__ctl-label" }, weT("玻璃底色")),
-                React.createElement("div", { className: "we-beta-color-controls" },
-                  typeof onGlassDarkSeparate === "function" && React.createElement("button", {
-                    type: "button",
-                    className: "we-picker__btn we-beta-sep-btn" + (glassSep ? " is-active" : ""),
-                    "aria-pressed": glassSep ? "true" : "false",
-                    onClick: () => onGlassDarkSeparate(!glassSep),
-                    title: weT("开启后浅色与深色分别保存玻璃底色"),
-                  }, weT("深色单独")),
-                  typeof WeColorPopoverPill === "function" && React.createElement(WeColorPopoverPill, {
-                    value: glassPair.light,
-                    displayColor: glassPair.light || "#0d1524",
-                    label: weT("玻璃底色"),
-                    presets: glassPresetsColors,
-                    onPick: (hex, live) => onGlassColor("light", hex, live),
-                    onReset: () => onGlassColor("light", "#ffffff", false),
-                  }),
-                  glassSep && typeof WeColorPopoverPill === "function" && React.createElement(WeColorPopoverPill, {
-                    value: glassPair.dark,
-                    displayColor: glassPair.dark || "#0d1524",
-                    label: weT("玻璃颜色 · 深色"),
-                    presets: glassPresetsColors,
-                    onPick: (hex, live) => onGlassColor("dark", hex, live),
-                    onReset: () => onGlassColor("dark", "#0d1524", false),
-                  }),
-                ),
-              ),
+              typeof onGlassColor === "function" && (() => {
+                const glassColorLocked = betaOn && baseId !== "pure";
+                return React.createElement("div", {
+                  className: "we-beta-color-row" + (glassColorLocked ? " is-base-locked" : ""),
+                  key: "beta-glass-color-row",
+                  "aria-disabled": glassColorLocked ? "true" : undefined,
+                  title: glassColorLocked ? weT("启用主题基底时玻璃底色由基底接管，切回「纯净官方」即可恢复自定义") : undefined,
+                },
+                  React.createElement("span", { className: "we-beta-color-label-wrap" },
+                    glassColorLocked && React.createElement("span", { className: "we-lock-x", "aria-hidden": "true" }, "×"),
+                    React.createElement("span", { className: "we-picker__ctl-label" }, weT("玻璃底色")),
+                    glassColorLocked && React.createElement("span", { className: "we-beta-lock-badge" }, weT("已由主题基底接管")),
+                  ),
+                  React.createElement("div", { className: "we-beta-color-controls" },
+                    typeof onGlassDarkSeparate === "function" && React.createElement("button", {
+                      type: "button",
+                      className: "we-picker__btn we-beta-sep-btn" + (glassSep ? " is-active" : ""),
+                      "aria-pressed": glassSep ? "true" : "false",
+                      disabled: glassColorLocked,
+                      onClick: () => !glassColorLocked && onGlassDarkSeparate(!glassSep),
+                      title: weT("开启后浅色与深色分别保存玻璃底色"),
+                    }, weT("深色单独")),
+                    typeof WeColorPopoverPill === "function" && React.createElement(WeColorPopoverPill, {
+                      value: glassPair.light,
+                      displayColor: glassPair.light || "#0d1524",
+                      label: weT("玻璃底色"),
+                      presets: glassPresetsColors,
+                      disabled: glassColorLocked,
+                      onPick: (hex, live) => !glassColorLocked && onGlassColor("light", hex, live),
+                      onReset: () => !glassColorLocked && onGlassColor("light", "#ffffff", false),
+                    }),
+                    glassSep && typeof WeColorPopoverPill === "function" && React.createElement(WeColorPopoverPill, {
+                      value: glassPair.dark,
+                      displayColor: glassPair.dark || "#0d1524",
+                      label: weT("玻璃颜色 · 深色"),
+                      presets: glassPresetsColors,
+                      disabled: glassColorLocked,
+                      onPick: (hex, live) => !glassColorLocked && onGlassColor("dark", hex, live),
+                      onReset: () => !glassColorLocked && onGlassColor("dark", "#0d1524", false),
+                    }),
+                  ),
+                );
+              })(),
             ),
       ),
       // ── Beta 卡 3：六大主题基底（严格受 Beta 内圆角玻璃门控，紧跟全局玻璃预设）──
@@ -292,6 +360,25 @@
             ? weT("当前使用软件渲染，无法开启折射与追光。")
             : weT("增强圆角折射、薄边高光与鼠标追光；会增加渲染开销，卡顿时可关闭。"),
         }),
+        // #479②：追光形态 / 大小 / 亮度。只在总开关打开时出现，默认值与接线前一致。
+        opticsEnabled && React.createElement(React.Fragment, null,
+          React.createElement("label", { className: "we-picker__ctl", key: "beta-glare-shape" },
+            React.createElement("span", null, weT("追光形状")),
+            React.createElement("select", {
+              className: "we-picker__select",
+              value: sel.glassGlareShape || "wide",
+              onChange: (e) => typeof onGlassGlareShape === "function" && onGlassGlareShape(e.target.value),
+            },
+              React.createElement("option", { value: "wide" }, weT("横向椭圆")),
+              React.createElement("option", { value: "circle" }, weT("正圆")),
+              React.createElement("option", { value: "tall" }, weT("竖向椭圆")),
+            ),
+          ),
+          typeof onGlassGlareScale === "function" && SliderRow(weT("追光大小"), 40, 200, 10, sel.glassGlareScale ?? 100, onGlassGlareScale, "%", "beta-glare-scale"),
+          typeof onGlassGlareBrightness === "function" && SliderRow(weT("追光亮度"), 0, 100, 5, sel.glassGlareBrightness ?? 100, onGlassGlareBrightness, "%", "beta-glare-brightness", {
+            tooltip: weT("设为 0% 时光圈不再出现，同时停止更新追光坐标（几乎不产生额外开销）。"),
+          }),
+        ),
       ),
     );
   }

@@ -28,6 +28,7 @@ import {
   normPath,
   readWeConfigValues,
 } from '../packages/media-bridge/lib/we-wproperties.js';
+import { freshDir } from './tools/fresh-dir.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const ISO = join(ROOT, '.test-cache', 'steam-discovery-guard');
@@ -37,8 +38,7 @@ const APPID = '777777';
 /** 生产真值（`lib/kernel/host-kernel.js` 的 `WE_APPID`）—— 只用来做"别的 appid 不算"的负例。 */
 const REAL_WE_APPID = '431960';
 
-rmSync(ISO, { recursive: true, force: true });
-mkdirSync(ISO, { recursive: true });
+freshDir(ISO);
 
 let passed = 0;
 let failed = 0;
@@ -402,10 +402,12 @@ await pair(
       'threw=' + threw + ' · owning=' + (threw ? '-' : '[' + owning.join(',') + ']') + ' · locate=' + found];
   },
   'vdf-errors-throw',
+  // 锚点跟着严格模式钩子走：默认套件（不传 onIoError）必须「读不动就当没有库」，
+  // 变异体去掉两处 catch ⇒ 读不到 vdf 时直接抛，D7 判红。
   [
-    [String.raw`    try { text = await readFile(vdfPath, 'utf8'); } catch { return []; }`,
+    [String.raw`    try { text = await readFile(vdfPath, 'utf8'); } catch (e) { ioFailed(e); return []; }`,
       String.raw`    text = await readFile(vdfPath, 'utf8');`],
-    [String.raw`        try { libs.push(...await librariesFromVdfP(vdf)); } catch { /* skip */ }`,
+    [String.raw`        try { libs.push(...await librariesFromVdfP(vdf)); } catch (e) { ioFailed(e); /* skip */ }`,
       String.raw`        libs.push(...await librariesFromVdfP(vdf));`],
   ],
 );

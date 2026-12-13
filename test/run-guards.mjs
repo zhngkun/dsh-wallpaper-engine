@@ -39,7 +39,8 @@
  *
  * `--list` 的口径与旧 `package.json` 字符串**逐字等价**：把同组每一步渲染成
  * `node <file> <args…>` / `npm run <step>`，再用 ` && ` 连起来 —— 于是"清单有没有漂"
- * 可以拿旧字符串做一次纯文本 diff（见交付报告里的等价证明）。
+ * 可以拿旧字符串做一次纯文本 diff：把 `--list` 的输出与旧版 `package.json` 那行脚本并排比
+ * （`git show <旧 commit>:package.json` 取旧行）—— 等价证明不留在仓库外的东西里。
  */
 
 import { spawnSync } from 'node:child_process';
@@ -136,6 +137,7 @@ const VERIFY_STEPS = [
   step('test/verify-scene-probe.mjs'),
   step('test/verify-occlusion-hub.mjs'),
   step('test/verify-occlusion-client.mjs'),
+  step('test/verify-settings-yield.mjs'),
   step('test/verify-adapter.mjs'),
   step('test/verify-theme-follow.mjs'),
   step('test/verify-logging.mjs'),
@@ -146,6 +148,10 @@ const VERIFY_STEPS = [
   step('test/verify-glass-compositing.mjs'),
   step('test/verify-glass-surfaces.mjs'),
   step('test/verify-glass-composer-native.mjs'),
+  step('test/verify-glass-code-banner.mjs'),
+  // #531：消息热路径的 :has() 已全部换成运行时镜像属性；这条守卫同时钉住 CSS 静态面
+  // （热路径零 :has() / 无 body:has()）与 glass-hot-dom.js 的行为面（增删节点更新、dispose 清空）。
+  step('test/verify-glass-hot-path.mjs'),
   // 开屏不接管（glassBootHold，#435）：扣留门控、两路放行、放行后重挂、dispose 复位。
   step('test/verify-glass-boot-hold.mjs'),
   // 市场吸顶条裁切（src/market-sticky.js，主包「细节」项）：直接改宿主内联样式，坏法都很安静 —— 还原误判（滚
@@ -158,6 +164,9 @@ const VERIFY_STEPS = [
   step('test/verify-glass-runtime.mjs'),
   step('test/verify-glass-runtime-browser.mjs'),
   step('test/verify-extra-glass.mjs'),
+  // 玻璃行停用后的残留回收（主包侧那张名字副本）必须覆盖玻璃层自己的 teardown：
+  // 两个 bundle 各写一半名字，副本这一半没有判据就会漂（停用行后残留，只剩刷新才好）。
+  step('test/verify-glass-residue.mjs'),
   step('test/verify-package-files.mjs'),
   step('test/verify-package-publish.mjs'),
   step('test/verify-deployment.mjs'),
@@ -174,6 +183,8 @@ const VERIFY_STEPS = [
   step('test/verify-host-paint-scope.mjs'),
   step('test/verify-route-index.mjs'),
   step('test/verify-route-families.mjs'),
+  // #525：`GET /idle` 的宿主侧契约（只挂带前缀那条、回包形状、取不到是 -1、注册期零 spawn）。
+  step('test/verify-idle-route.mjs'),
   step('test/verify-inject-contracts.mjs'),   // ← 还原（旧链位：route-families 之后、cache-dir 之前）
   // S5c 刀2：token 域单主权（R1，P-D S5.3）。9 族整簇同侧 + 只经 `...keys` 的 apply 面取实例 +
   // 键表交出的 mediaMap/tokenFor/serveFile… 与服务面 `apply` **同一引用** + 门面 applyView 键集
@@ -205,6 +216,10 @@ const VERIFY_STEPS = [
   step('test/verify-picker-upload.mjs'),
   step('test/verify-picker-model.mjs'),
   step('test/verify-workshop.mjs'),
+  // 令牌目录扫描不阻塞宿主事件循环：登录过的机器上 .NET IsolatedStorage 会摊开上万个文件，
+  // 同步全树 readdir 实测卡住宿主 167ms（异步版期间定时器照常触发）。判据量的是
+  // 「扫描期间事件循环还能不能转」这个外部事实，不是源码里用了 readdir 还是 readdirSync。
+  step('test/verify-token-walk-async.mjs'),
   step('test/verify-picker-props.mjs'),
   step('test/verify-about.mjs'),
   step('test/verify-token-contract.mjs'),
@@ -223,6 +238,12 @@ const VERIFY_STEPS = [
   step('test/verify-url-import-route.mjs'),
   // 方向筛选（#304）：图片文件头 / MP4 tkhd 的宽高解析（合成夹具，不读真实媒体）。
   step('test/verify-media-size.mjs'),  step('test/verify-video-preview.mjs'),
+  // #469 图片缩略图闲时预热：双队列让路 / 串行呼吸 / 冷却 / env 逃生口 / 接线（同 image-preview 语义相邻）。
+  step('test/verify-image-preview-warm.mjs'),
+  // 帧缓存 `frames/` 的孤儿回收：键不可逆 ⇒ 只能枚举全部 scene 源现算键。
+  // 硬档依据：误删在用产物 = `/scene-frame` 404，只有实时渲染重新抓帧才自愈
+  // （关掉实时渲染的用户就是可见降级）—— 所以「枚举/stat 失败 ⇒ 整轮不清」这条底线必须钉死。
+  step('test/verify-frames-orphan-sweep.mjs'),
   step('test/verify-asset-paths.mjs'),
   step('test/verify-settings-schema-exports.mjs'),
   // ADR-0014 S3/S5 的四条新判据（P2-5b）。全部 hard：

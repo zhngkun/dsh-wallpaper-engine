@@ -100,6 +100,59 @@ function detectSoftwareRender() {
   return (softRenderFallback = probeGlassRenderer().software);
 }
 
+// ── 移动布局（dsh-mobile）让路：composer 退回原生实底 ───────────────────────
+// dsh-mobile 不重组 composer 的 DOM：它仍按 [data-composer-card] 寻址，只给中心列打标记
+// 并重排层叠（.dshm-main { z-index: 1 }）。而玻璃配方里「输入卡只留 --we-glass-alpha
+// （默认 15%）透明板 + 霜层搬到 [data-composer-card]::before(z-index:-1)」的前提是
+// **卡片自己建立层叠上下文** —— 移动布局下这个前提不成立，霜层沉到不透明面板背后，
+// 输入框整块不可见（#480）。软渲染回退也兜不住：手机 GPU 报的是硬件 renderer，
+// SOFT_RENDER_RE 永远不命中。
+// 判据只认 dsh-mobile 自己写下的公开标记（不猜 CSS 模块哈希、不看 UA / pointer）：
+// 命中即把 composer 走与 composerNative 同一条 CSS 通道退回原生实底，**不改写**设置值
+// （面板开关仍是用户自己那一份，桌面端行为逐字节不变）。
+const MOBILE_LAYOUT_SELECTOR = "[data-dsh-mobile-center],[data-dsh-mobile],.dshm-main";
+function mobileLayoutActive() {
+  try {
+    if (typeof document === "undefined" || !document
+        || typeof document.querySelector !== "function") return false;
+    return document.querySelector(MOBILE_LAYOUT_SELECTOR) !== null;
+  } catch { return false; }
+}
+
+// 最近一次 sync 的 selection：移动布局可能在玻璃首次 sync 之后才搭好（dsh-mobile 是
+// 另一个插件，启动次序不保证），复查命中时用它重写同一道门，不必重跑整条玻璃管线。
+let glassComposerSelection = null;
+let mobileLayoutProbeScheduled = false;
+
+/** 输入框原生挡的唯一写入口：用户开关（#435）与移动布局让路（#480）共用。 */
+function syncComposerNativeGate(selection) {
+  glassComposerSelection = selection;
+  const yieldComposer = !!(selection && (selection.composerNative === true || mobileLayoutActive()));
+  const skinYield = typeof skinYieldActive === "function" && skinYieldActive();
+  if (yieldComposer && !skinYield) document.body.setAttribute("data-we-composer-native", "on");
+  else document.body.removeAttribute("data-we-composer-native");
+  // 短时限复查：只在"还没让路"时排一次（最多三次，间隔 900ms），命中 / 用尽即停。
+  if (yieldComposer || mobileLayoutProbeScheduled
+      || typeof window === "undefined" || typeof window.setTimeout !== "function") return;
+  mobileLayoutProbeScheduled = true;
+  const recheck = (left) => () => {
+    // 主题切到浅 / 深（非玻璃态）后 applyGlass 已摘掉 data-we-glass-page；复查到此为止，
+    // 否则用户开着移动布局、切回浅色主题时会被迟到的复查重新挂上门控属性。
+    if (!document.body || !document.body.hasAttribute("data-we-glass-page")) {
+      mobileLayoutProbeScheduled = false;
+      return;
+    }
+    if (mobileLayoutActive()) {
+      mobileLayoutProbeScheduled = false;
+      syncComposerNativeGate(glassComposerSelection);
+      return;
+    }
+    if (left > 1) window.setTimeout(recheck(left - 1), 900);
+    else mobileLayoutProbeScheduled = false;
+  };
+  try { window.setTimeout(recheck(3), 600); } catch { mobileLayoutProbeScheduled = false; }
+}
+
 // ── 标题栏容器锚点：运行时探针，不写死宿主构建哈希─────────────────────
 // 宿主 AppFrame 是那条整页 grid 容器的类名（随机哈希前缀 + 固定 local 名 frame），前缀是
 // CSS-module 的构建哈希：宿主每换一次构建就可能变一次。写进选择器 ⇒ 宿主一升级，标题栏
@@ -228,8 +281,41 @@ function glassBootHoldActive(selection) {
  * 主包 emit ⇒ 本函数重跑：全局玻璃量 → 染色地板 → applyGlass 逐面釉层 → 额外补雾化 →
  * 思考块门控 → 胶囊 → 侧栏跟随 → 软渲染钩子。
  */
+/**
+ * 给 `document.body.style` 套一层「值没变就不写」的薄包装。
+ *
+ * 为什么需要：applyGlassLayer + applyGlass 每次 emit 都会按当前 selection 全量重算并写出
+ * 约 50 个 `--we-*` 变量。即使值没变，`setProperty` 也会改写 style 属性 ⇒ 产生
+ * MutationRecord ⇒ 玻璃表面观察者再排一轮（同步一遍 + 观察者一遍）。包装后只有真正变化的
+ * 变量落盘，静止 emit 不再产生任何 style 变更。
+ *
+ * 判据桩 / 老引擎的 style 没有 `getPropertyValue` ⇒ 原样返回，行为与接线前逐字一致。
+ */
+function weDedupedStyle(raw) {
+  if (!raw || typeof raw.getPropertyValue !== "function") return raw;
+  return {
+    setProperty(name, value, priority) {
+      const next = String(value);
+      const wantPriority = priority === undefined ? "" : String(priority);
+      let current = "";
+      let currentPriority = "";
+      try { current = raw.getPropertyValue(name); } catch { /* 读不到就按没写过处理 */ }
+      try {
+        if (typeof raw.getPropertyPriority === "function") currentPriority = raw.getPropertyPriority(name) || "";
+      } catch { /* 读不到 priority 时只比值 */ }
+      if (current === next && currentPriority === wantPriority) return;
+      if (wantPriority) raw.setProperty(name, next, wantPriority);
+      else raw.setProperty(name, next);
+    },
+    removeProperty(name) {
+      try { if (raw.getPropertyValue(name) === "") return ""; } catch { /* 读不到就照常删 */ }
+      return raw.removeProperty(name);
+    },
+  };
+}
+
 function applyGlassLayer() {
-  const s = document.body.style;
+  const s = weDedupedStyle(document.body.style);
   // Glass blur strength in px (0 disables the frosted-glass effect).
   s.setProperty("--we-blur", selection.blur + "px");
   // iOS liquid glass: the backdrop "colour melt" (saturation) is a CONSTANT
@@ -315,6 +401,8 @@ function applyGlassLayer() {
   applyGlass(selection, s, { bootHold: glassBootHoldActive(selection) && !skinYield });
   if (nonGlassMode) {
     document.body.removeAttribute("data-we-composer-native");
+    document.body.removeAttribute("data-we-code-banner-native");
+    document.body.removeAttribute("data-we-code-banner-unstick");
     document.body.removeAttribute("data-we-thinking-native");
     document.body.removeAttribute("data-we-thinking-glass");
     document.body.removeAttribute("data-we-table-readability");
@@ -323,6 +411,9 @@ function applyGlassLayer() {
     syncTitlebarAnchor(false);
     disposeExtraGlassCss();
     disposeGlassOptics();
+    // 非玻璃模式（浅色 / 深色）下玻璃 CSS 整组不生效，热路径镜像也没有消费者 ⇒ 连观察者
+    // 一起收掉，避免停在宿主页面上空转。
+    disposeGlassHotDom();
     return;
   }
   // 额外补雾化的选择器（上游 #200）：玻璃面算完之后同步这条**运行期**样式通道。
@@ -337,8 +428,14 @@ function applyGlassLayer() {
   // 原生挡的 CSS 语义见样式表「正文原生挡」块：正文子树（气泡 / markdown 家族）
   // 令牌退回宿主原生值，画布与输入框不碰。
   // 输入框原生挡（#435）：与 thinkingNative 独立 —— 这一挡只把 composer 退回原生。
-  if (selection.composerNative && !skinYield) document.body.setAttribute("data-we-composer-native", "on");
-  else document.body.removeAttribute("data-we-composer-native");
+  // #480：dsh-mobile 移动布局下 composer 自动走同一条通道（卡片在移动层叠里不再建立
+  // 层叠上下文，::before 霜层沉到不透明面板背后 ⇒ 输入框整块不可见），设置值不动。
+  syncComposerNativeGate(selection);
+  // 代码块吸顶条两挡（默认关）：与 composerNative 同形 —— 只写门控属性，CSS 在 glass-css.js。
+  if (selection.codeBannerNative && !skinYield) document.body.setAttribute("data-we-code-banner-native", "on");
+  else document.body.removeAttribute("data-we-code-banner-native");
+  if (selection.codeBannerUnstick && !skinYield) document.body.setAttribute("data-we-code-banner-unstick", "on");
+  else document.body.removeAttribute("data-we-code-banner-unstick");
   if (selection.thinkingNative && !skinYield) document.body.setAttribute("data-we-thinking-native", "on");
   else document.body.removeAttribute("data-we-thinking-native");
   const thinkingGlass = selection.thinkingGlass && !selection.thinkingNative && !skinYield;
@@ -350,36 +447,15 @@ function applyGlassLayer() {
   // 构建哈希 —— 探针判据与理由见本文件 findTitlebarFrame 的注释。关掉标题栏玻璃 / 皮肤让路
   // = 这一面整组不生效，标记也一并摘掉（`&& !skinYield` 正是让路早退路径的摘锚点）。
   syncTitlebarAnchor(selection.titlebarGlass === true && !skinYield);
-  // 文字胶囊一族的雾化（新会话 / 「加载更早历史」「回到底部」；行内代码胶囊已不带霜）：
-  // #134 落地时是写死的 8px CSS 兜底（--we-inline-code-blur 无生产者 ⇒ 用户实测"调不了"），
-  // 现在接成旋钮（capsuleBlur，默认 8 = 原观感）。与上面的门控属性同处声明 ——
-  // 这族变量只被 data-we-thinking-glass 门下的规则消费（样式表 ⑥ 条）。
-  const capBlurNum = Number(selection.capsuleBlur);
-  s.setProperty("--we-inline-code-blur", String(Number.isFinite(capBlurNum) ? capBlurNum : 8) + "px");
-  // 胶囊釉色：三元组形式给 rgba() 槽位（fill 令牌 + 滚动条拇指）。刻意不过
-  // weClampSurfaceColor —— 10% 雾底不是正文面，不进可读性下限（理由见 schema）。
-  s.setProperty("--we-capsule-tint-rgb", toRgbTriple(
-    /^#[0-9a-f]{6}$/i.test(String(selection.capsuleColor)) ? selection.capsuleColor : "#ffffff"));
+  // 文字胶囊的两个变量（--we-inline-code-blur / --we-capsule-tint-rgb）已随 v10 三态
+  // 搬进 `applyGlass` 的胶囊块（值要按 glassMode.capsule 解析，见 glass.js）。
 
-  // dsh-better-sidebar 液态玻璃：一套独立于会话玻璃的细粒度控制（侧栏模糊 /
-  // 侧栏透明度 / 侧栏玻璃颜色 + 总开关）。变量只作用于 [data-dsh-better-sidebar]
-  // 子树（CSS 见样式表），关闭总开关时侧栏恢复原生外观。
-  // 跟随全局（sidebarFollowGlobal，默认开）：把侧栏那一套变量**指向**全局玻璃三件套。
-  // var() 是惰性替换 ⇒ 这里写进去的是引用而不是拷贝：改「玻璃 / 玻璃透明度」两侧栏一起变。
-  // 色相那一份走样式表里的 --we-follow-tint（按主题取钳制后的玻璃色）—— 不能在这里写死，
-  // 内联值会盖掉"按主题"这件事。
-  // ⚠️ 合并 #132 口径：跟随关着时**不覆盖** —— 按面值由 applyGlass 的 glassValue 单一
-  //    取值路径供给（inherit→全局键 / custom→「独立配置」自己的键）；/200 刻度这类旧曲线
-  //    早已随规范刻度退役，不许再回来。UI 上跟随开着时「独立配置」收起，
-  //    两套机制不会同时生效。
-  if (selection.sidebarFollowGlobal) {
-    s.setProperty("--we-sidebar-blur", "var(--we-blur)");
-    s.setProperty("--we-sidebar-saturate", "var(--we-saturate)");
-    s.setProperty("--we-sidebar-tint", "calc(var(--we-glass-alpha) * 100%)");
-    s.setProperty("--we-sidebar-color", "var(--we-follow-tint)");
-    s.setProperty("--we-sidebar-sheen", "var(--we-sheen-scale, 1)");
-  }
-  // 跟随态另挂一个属性：样式表用它决定"侧栏的釉"取共享那一份还是侧栏专用那一份。
+  // dsh-better-sidebar 液态玻璃：一套独立于会话玻璃的细粒度控制（总开关 + 三个参数）。
+  // 变量只作用于 [data-dsh-better-sidebar] 子树（CSS 见样式表）。
+  // 跟随态（sidebarFollowGlobal，默认开）的五条变量由 `applyGlass` 的 sidebar 块
+  // **唯一写出**（P4c：这里原先在 applyGlass 之后又写一遍同一批变量，两个写者各按
+  // 一个键判断 ⇒ 顺序一换就静默改语义）。本层只挂下面这个属性：
+  // 样式表用它决定"侧栏的釉"取共享那一份还是侧栏专用那一份。
   if (selection.sidebarGlass && selection.sidebarFollowGlobal && !skinYield) document.body.setAttribute("data-we-sidebar-follow", "on");
   else document.body.removeAttribute("data-we-sidebar-follow");
 
@@ -390,6 +466,8 @@ function applyGlassLayer() {
   if (detectSoftwareRender()) document.body.setAttribute("data-we-glass-fallback", "1");
   else document.body.removeAttribute("data-we-glass-fallback");
   syncGlassOptics();
+  // 消息热路径 :has() 的状态镜像（issue #531）：观察者只装一个，首轮全量扫描一次。
+  syncGlassHotDom();
 }
 
 /**
@@ -398,6 +476,9 @@ function applyGlassLayer() {
  */
 function disposeGlassLayer() {
   disposeGlassOptics();
+  // 热路径状态镜像随玻璃层一起退役：断开观察者并摘掉所有 data-we-* 标记，
+  // 否则停用行 / HMR 卸载后宿主 DOM 上会留下没人再维护的属性。
+  disposeGlassHotDom();
   const s = document.body.style;
   s.removeProperty("--we-blur");
   s.removeProperty("--we-saturate");
@@ -438,6 +519,8 @@ function disposeGlassLayer() {
   document.body.removeAttribute("data-we-thinking-glass");
   document.body.removeAttribute("data-we-thinking-native");
   document.body.removeAttribute("data-we-composer-native");
+  document.body.removeAttribute("data-we-code-banner-native");
+  document.body.removeAttribute("data-we-code-banner-unstick");
   document.body.removeAttribute("data-we-table-readability");
   // ⚠️ W5 新增的三个门控属性**也必须在这里撤掉**（与上面两个同批）：
   //    漏掉它们 ⇒ 插件被禁用 / HMR 卸载后，宿主 DOM 上仍留着 `data-we-glass-chat` /
@@ -445,6 +528,9 @@ function disposeGlassLayer() {
   //    表现为"插件已卸载，但玻璃还在"。这类残留只有卸载路径才暴露，日常切换看不出来。
   document.body.removeAttribute("data-we-glass-chat");
   document.body.removeAttribute("data-we-glass-floaters");
+  document.body.removeAttribute("data-we-off-floaters");
+  document.body.removeAttribute("data-we-off-thinking-trigger");
+  document.body.removeAttribute("data-we-off-capsule");
   document.body.removeAttribute("data-we-sidebar-follow");
   s.removeProperty("--we-sidebar-blur");
   s.removeProperty("--we-sidebar-saturate");

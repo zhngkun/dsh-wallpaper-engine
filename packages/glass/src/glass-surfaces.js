@@ -40,6 +40,14 @@ const WE_HOST_FLOATER_MARKER = "data-we-host-dialog";
 // 不随模块实例重置的页面级登记：HMR / 行重挂后的新实例靠它找到并拆掉旧实例
 // 的观察者与装饰根，避免同一 target 被多份 backdrop-filter 同时认领。
 const WE_SURFACE_RUNTIME_KEY = "__dshWallpaperGlassSurfaceRuntime";
+// #485 v2：回到可见后的"单轮闸"。窗口内的所有刷新入口（visibilitychange / resize 回调 /
+// ResizeObserver / mutation / emit 链）共用**一轮**，而且这一轮延后到空闲执行 ——
+// 回到前台的第一帧不做同步几何测量。52k 节点 DOM 上一轮强制布局 0.6–0.78s，
+// 旧写法每次切回要跑 3–4 轮，那 1.5–3.5s 的冻结就是它们叠加出来的。
+const WE_VISIBLE_GATE_MS = 1500;
+// 闸内那一轮的延迟上限：requestIdleCallback 拿不到空闲就按这个超时兜底，
+// 再由窗口结束时的定时器（WE_VISIBLE_GATE_MS）补最后一个保险。
+const WE_VISIBLE_IDLE_MS = 500;
 // #315：无 role 浮层的**可声明实底锚点**。只在「用户显式声明的额外选择器」这一组
 // 生效：resolver 判这块面无法安全玻璃化（退回原生）时，给它一个本插件自己的稳定
 // 锚点，CSS 侧据此补实底 —— 否则这类面是「半透明且没有霜」，背后内容直接透上来。
@@ -235,10 +243,11 @@ function weSurfaceCandidates(state) {
   //    右侧栏整块退回原生不透明底（"我的右侧侧边栏玻璃效果被改没了"）。
   //    判据改成"在布局里的面板中，**展开的**恰好一份"：hidden 子树的兄弟不参与，
   //    可见但未展开的其他面板（fullscreen/push 或旧会话残留）也不否定当前展开的那份。
-  const rightLive = [...right].filter((panel) => !panel.closest("[hidden]") && panel.getClientRects().length > 0);
-  // 宿主可能同时保留**不止一份在布局里的**面板（未隐藏的旧会话 / fullscreen 与 push 并存），
-  // 但真正展开的只有一份：判据看「open 的面板恰好一份」，不要被另一份可见但收起的面板否掉
-  // （旧写法数 rightLive.length===1 会整块退回原生纯色）。
+  // #485：**不要用 getClientRects() 判"是否在布局里"** —— 每个面板一次全文档强制重排，
+  // 52k 节点 DOM 实测 0.6–0.9s（回到前台时一轮里跑 4–6 次 ⇒ 整页冻 2s+）。
+  // 宿主对"真正展开"的那份打 data-sidebar-right-open，保留的旧会话整棵在 [hidden] 里；
+  // 两条都是 O(1) 的属性/树判据，不触发布局。收起但仍可见的面板本来就不在 rightOpen 里。
+  const rightLive = [...right].filter((panel) => !panel.closest("[hidden]"));
   const rightOpen = rightLive.filter((panel) => panel.hasAttribute("data-sidebar-right-open"));
   // #382：fullscreen 与 push **可能同时展开**（宿主在 fullscreen 下保留 push 面板，两份都带
   // open）⇒ 旧判据「恰好一份」直接落空，fullscreen 面板一块玻璃都拿不到（plate/runtime 都
@@ -254,7 +263,9 @@ function weSurfaceCandidates(state) {
     // #277：这是**宿主自己的**对话框，不是第三方浮层 ⇒ 浮层实底底板规则必须让路。
     // 用独立标记而不是 data-we-surface-runtime：后者在「保留原生」档会被摘掉
     // （见 WE_HOST_FLOATER_MARKER 处的说明），而这条排除在全部档位下都要成立。
-    target.setAttribute(WE_HOST_FLOATER_MARKER, "settings-window");
+    // #485：值已经是对的就不再 setAttribute —— 重复写同一个属性同样会让样式失效，
+    // 而这段在几何读相之前（每轮都会跑到）。
+    if (target.getAttribute(WE_HOST_FLOATER_MARKER) !== "settings-window") target.setAttribute(WE_HOST_FLOATER_MARKER, "settings-window");
   }
   for (const target of doc.querySelectorAll('[data-we-surface="v1"]')) add(target, "declared", true);
   // ⚠️ 阅读文件页（`[data-document-preview]`，宿主 dsh-client-ui-sidebar-documentpreview 的
@@ -273,6 +284,21 @@ function weSurfaceCandidates(state) {
     }
   }
   return entries;
+}
+
+/**
+ * #485：候选面集合与当前记录是否完全一致（只看 target / id / enabled，**不读几何**）。
+ * 回到可见后的"验证轮"用它决定能不能整轮跳过：集合没变 ⇒ 上一轮的结论仍然成立。
+ */
+function weSurfaceSameCandidates(state) {
+  let entries;
+  try { entries = weSurfaceCandidates(state); } catch { return false; }
+  if (entries.size !== state.records.size) return false;
+  for (const [target, entry] of entries) {
+    const record = state.records.get(target);
+    if (!record || record.id !== entry.id || record.enabled !== entry.enabled) return false;
+  }
+  return true;
 }
 
 function weSurfaceLayouts(record) {
@@ -306,9 +332,28 @@ function weSurfaceModalState(state) {
   if (!blocked && state.modalOwned) { body.removeAttribute("data-we-modal-blocked"); state.modalOwned = false; }
 }
 
-function weSurfaceRefresh(state) {
+function weSurfaceRefresh(state, opts) {
   if (state !== weSurfaceRuntime || state.doc.hidden) return;
   if (!state.doc.body.hasAttribute("data-we-glass-page")) { disposeGlassSurfaces(); return; }
+  // #485 v2：回到可见后的那一轮先看隐藏期间页面到底变没变。干净 ⇒ 装饰根、标记、底板
+  // 都还在原位（隐藏时不再拆），这一轮无事可做：**不读几何、不写 DOM**，因此不会触发
+  // 那次 0.6–0.8s 的全文档布局。变脏（隐藏期间真被改过 / 窗口尺寸变了）才走完整一轮。
+  // 「隐藏前还没来得及跑完的变更」只做一次**结构核对**（候选面集合，不读几何）：
+  // 集合没变就跳过，变了才实测 —— 这一路覆盖"改完立刻切走"的时序。
+  // #485 v2.1：`lastRefreshAt` 是「这个 runtime 至少完整跑过一轮」的证据。没有它时跳过
+  // 会把「首次加载就在隐藏标签页、从未装饰过」当成干净状态 ⇒ 回到可见后一个面都没有。
+  // `resumeForce` 是隐藏瞬间还没跑完的**结构**变更（geomDirty），它可能只改尺寸、不改
+  // 候选面集合，不能降级成候选集核对。
+  if (opts && opts.resume && !state.geomDirty && !state.resumeForce && state.lastRefreshAt) {
+    if (!state.needsVerify || weSurfaceSameCandidates(state)) {
+      state.needsVerify = false;
+      state.dirty = false;
+      state.resumeSkipped = (state.resumeSkipped || 0) + 1;
+      return;
+    }
+  }
+  if (opts && opts.resume) state.resumeFull = (state.resumeFull || 0) + 1;
+  state.needsVerify = false;
   // 装饰根可能被另一份模块实例的 prune/清理摘掉；记录表里的 plate 还会指向断开的
   // 旧节点，必须把 root+plate 一起作废，下面才会重建（marker 保留即可重新挂）。
   if (state.root && !state.root.isConnected) {
@@ -337,10 +382,21 @@ function weSurfaceRefresh(state) {
       record = { ...entry, before: target.getAttribute(WE_SURFACE_MARKER), marked: false, plate: null };
       state.records.set(target, record);
     }
+    // 未启用的面（多会话保留的隐藏右栏、非当前侧栏等）：resolver 第一条就回 native，
+    // 不必量几何。weSurfaceGeometry 要沿祖先链做 getComputedStyle + getBoundingClientRect
+    // + getAnimations，成本随「保留的会话数」线性增长 —— 这些面每轮都在付却什么都不影响。
+    if (!entry.enabled) {
+      factsByTarget.set(target, { enabled: false, preserve: false });
+      continue;
+    }
     factsByTarget.set(target, weSurfaceGeometry(target, entry.id, record.marked));
   }
   const observed = new Set();
   let moving = false;
+  // #485 P1：根叶的矩形每轮只读一次。原写法在**逐面写 plate 样式的循环里**读
+  // getBoundingClientRect ⇒ 上一面的写把下一面的读逼成一次全文档重排（读-写-读抖动）。
+  // 根叶是固定整页节点，几何只在 resize / 页面滚动时变；缓存到本轮结束即可。
+  let rootOrigin = state.root ? state.root.getBoundingClientRect() : null;
   for (const [target, entry] of entries) {
     const record = state.records.get(target);
     const facts = factsByTarget.get(target);
@@ -391,7 +447,9 @@ function weSurfaceRefresh(state) {
           record.plate.setAttribute("data-we-surface-plate", entry.id);
           state.root.appendChild(record.plate);
         }
-        const r = facts.rect, origin = state.root.getBoundingClientRect();
+        const r = facts.rect;
+        if (!rootOrigin) rootOrigin = state.root.getBoundingClientRect();
+        const origin = rootOrigin;
         // 共同根平移已经作用于装饰叶，viewport 测量须换算到该叶的本地坐标。
         // 只维护几何属性；cssText 会清掉联动持有的 clip-path，造成展开中漏底。
         const geometry = { left: (r.left - origin.left) + "px", top: (r.top - origin.top) + "px",
@@ -414,6 +472,17 @@ function weSurfaceRefresh(state) {
   // ⚠️ 只在真有 running/pending 的**有限**动画时才续帧；静止后立即停（守卫
   //    「静止不持续安排帧扫描」有断言），并有 MAX_FOLLOW_FRAMES 兜底防死循环。
   state.moving = moving;
+  // #485：本轮 refresh 的完成时刻（P2 的合并窗口 / P3 的大页面节流都读它）。
+  state.lastRefreshAt = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+  // 本轮已经实测过 ⇒ 脏标记清零，同时把节点数记下来（schedule 的大 DOM 判据读它，
+  // 不再每次调度都走一遍 getElementsByTagName("*")）。
+  state.dirty = false;
+  state.geomDirty = false;
+  state.resumeForce = false;
+  // 静态 DOM 桩（守卫/兼容 harness）不一定实现 getElementsByTagName ⇒ 拿不到就记 0，
+  // 判据退回"不是超大 DOM"，行为与旧写法一致但不抛错。
+  state.nodeCount = typeof state.doc.getElementsByTagName === "function"
+    ? state.doc.getElementsByTagName("*").length : 0;
   if (moving && state.followFrames < 600) {
     state.followFrames += 1;
     state.schedule();
@@ -452,7 +521,28 @@ function pruneGlassSurfaces() {
   }
 }
 
-function syncGlassSurfaces(selection) {
+/**
+ * #485：只挑出**影响表面解析结果**的那几个输入。
+ * 其余设置（颜色 / 模糊 / 透明度 / 滑杆）只改 CSS 变量，不改变哪块面被认领、用哪一档，
+ * 因此 emit 链上重复推同样的表面输入时，闸内那一轮可以整轮跳过（连几何都不读）。
+ */
+function weSurfaceSignature(selection) {
+  const s = selection || {};
+  return JSON.stringify([s.glassSurfacePolicy || null, s.sidebarGlass === true,
+    s.leftSidebarGlass === true, s.extraGlassSelectors || ""]);
+}
+
+/** #485：清掉闸的两种定时器（状态对象复用 / 卸载 / 隐藏时都要清，否则会跑死轮）。 */
+function clearGateTimers(state) {
+  if (!state) return;
+  try { if (state.gateTimer) state.win.clearTimeout(state.gateTimer); } catch { /* ignore */ }
+  try {
+    if (state.idleHandle && typeof state.win.cancelIdleCallback === "function") state.win.cancelIdleCallback(state.idleHandle);
+  } catch { /* ignore */ }
+  state.gateTimer = 0; state.idleHandle = 0;
+}
+
+function syncGlassSurfacesCore(selection) {
   if (typeof document === "undefined" || !document.body || !document.defaultView) return;
   const win = document.defaultView;
   // 缺少可验证的几何能力就保留原生，不走定时轮询。
@@ -482,14 +572,91 @@ function syncGlassSurfaces(selection) {
     for (const node of document.querySelectorAll('[data-we-solid-base]')) node.removeAttribute('data-we-solid-base');
     for (const node of document.querySelectorAll('[data-we-left-sidebar-solid]')) node.removeAttribute('data-we-left-sidebar-solid');
     for (const node of document.querySelectorAll('[data-we-layout-runtime]')) node.removeAttribute('data-we-layout-runtime');
-    state = { doc: document, win, selection, selectors: [], records: new Map(), observed: new Set(), root: null, frame: null, moving: false, followFrames: 0, listeners: [] };
+    state = { doc: document, win, selection, selectors: [], records: new Map(), observed: new Set(), root: null,
+      frame: null, timer: 0, cosmeticTimer: 0, scrollTimer: 0, gateTimer: 0, idleHandle: 0, gateDone: false, dirty: false,
+      geomDirty: false, needsVerify: false, resumeForce: false, resumeSkipped: 0,
+      nodeCount: 0, viewport: null, surfaceSignature: "", lastRefreshAt: 0, visibleAt: 0,
+      moving: false, followFrames: 0, listeners: [] };
     weSurfaceRuntime = state;
     try { document[WE_SURFACE_RUNTIME_KEY] = state; } catch { /* ignore */ }
+    const nowMs = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+    const clearGate = () => {
+      if (state.gateTimer) { win.clearTimeout(state.gateTimer); state.gateTimer = 0; }
+      if (state.idleHandle) {
+        try { if (typeof win.cancelIdleCallback === "function") win.cancelIdleCallback(state.idleHandle); } catch { /* ignore */ }
+        state.idleHandle = 0;
+      }
+    };
+    // #485 v2：闸内**唯一**的那一轮。延后到空闲跑（最迟 WE_VISIBLE_IDLE_MS）；
+    // requestIdleCallback 在没有渲染机会时不保证触发，所以再加一个窗口结束时的兜底定时器
+    // —— 两个入口靠 clearGate + gateDone 保证只真正开跑一次。
+    state.scheduleGatedRound = () => {
+      if (state !== weSurfaceRuntime || state.doc.hidden) return;
+      if (state.frame !== null || state.timer || state.gateTimer || state.gateDone) return;
+      const run = () => {
+        clearGate();
+        if (state !== weSurfaceRuntime || state.doc.hidden) { state.gateDone = true; return; }
+        state.frame = win.requestAnimationFrame(() => {
+          state.frame = null;
+          state.gateDone = true;
+          weSurfaceRefresh(state, { resume: true });
+        });
+      };
+      if (typeof win.requestIdleCallback === "function") state.idleHandle = win.requestIdleCallback(run, { timeout: WE_VISIBLE_IDLE_MS });
+      state.gateTimer = win.setTimeout(run, WE_VISIBLE_GATE_MS);
+    };
+    // 闸内那一轮已经跑过、之后又来了新变更 ⇒ 窗口结束时补**一轮**普通刷新（不叠加更多）。
+    state.scheduleTrailingRound = () => {
+      if (state !== weSurfaceRuntime || state.doc.hidden || state.timer || state.frame !== null) return;
+      const wait = Math.max(16, WE_VISIBLE_GATE_MS - (nowMs() - state.visibleAt));
+      state.timer = win.setTimeout(() => { state.timer = 0; state.schedule(); }, wait);
+    };
+    // #485 v2：回到可见的"早到"入口。第一个渲染步里 ResizeObserver / 滚动 / mutation 的回调
+    // 可能**早于** visibilitychange 事件到达（实测：RO 先回调 ⇒ 触发一次未受闸的同步刷新，
+    // 单次 625ms）。所以用 doc.hidden + suspended 判"刚回来"，不等事件。
+    state.noteVisible = () => {
+      if (state.doc.hidden) { state.suspended = true; return false; }
+      if (!state.suspended) return false;
+      state.suspended = false;
+      state.visibleAt = nowMs();
+      state.gateDone = false;
+      // 隐藏期间窗口尺寸变了（拖动 / 分屏 / 系统缩放）⇒ 缓存几何作废，闸内那一轮必须实测。
+      if (state.viewport && (state.viewport.w !== win.innerWidth || state.viewport.h !== win.innerHeight)) {
+        state.dirty = true;
+        state.geomDirty = true;
+      }
+      state.scheduleGatedRound();
+      return true;
+    };
     state.schedule = () => {
-      if (state !== weSurfaceRuntime || state.doc.hidden || state.frame !== null) return;
+      if (state !== weSurfaceRuntime || state.doc.hidden || state.frame !== null || state.timer) return;
+      state.noteVisible();
+      const now = nowMs();
+      // #485 v2：回到可见后的单轮闸。旧写法里 visibilitychange / resize 回调 /
+      // ResizeObserver / mutation 各自排一整轮，每轮都要为上一轮的写补一次全文档布局
+      // （52k 节点 0.6–0.78s）⇒ 3–4 轮叠出 1.5–3.5s 冻结。现在它们并到同一轮，
+      // 而这一轮延后到空闲执行，第一帧不做同步几何测量。
+      if (state.visibleAt && now - state.visibleAt < WE_VISIBLE_GATE_MS) {
+        if (state.gateDone) state.scheduleTrailingRound();
+        else state.scheduleGatedRound();
+        return;
+      }
+      // #485 P3：超大 DOM（>20k 节点）静止时，单次 refresh 本身就要几百 ms。把两次刷新的
+      // 间隔压到 ≥300ms（多余的调用并进同一个定时器），动画跟随与用户操作路径不受影响。
+      // 节点数用上一轮算好的 state.nodeCount —— 旧写法每次 schedule 都走一遍
+      // getElementsByTagName("*")，在 52k 节点上本身就是笔可观的同步开销。
+      const huge = !state.moving && state.nodeCount > 20000;
+      if (huge && state.lastRefreshAt && now - state.lastRefreshAt < 300) {
+        state.timer = win.setTimeout(() => { state.timer = 0; state.schedule(); }, Math.max(16, 300 - (now - state.lastRefreshAt)));
+        return;
+      }
       state.frame = win.requestAnimationFrame(() => { state.frame = null; weSurfaceRefresh(state); });
     };
-    state.resize = new win.ResizeObserver(state.schedule);
+    // 只有**真的改了几何/结构**的入口才记脏（resize / 滚动 / 观察者 / mutation）。
+    // 动画起落只是"可能要跟帧"的信号，不记脏 —— 否则回到可见后页面里随便一个 CSS 过渡
+    // 起落都会把闸内那一轮从"跳过"变成一次 0.6–0.8s 的全文档布局（实测就是这么回退的）。
+    state.markDirtyAndSchedule = () => { state.dirty = true; state.geomDirty = true; state.schedule(); };
+    state.resize = new win.ResizeObserver(() => { state.dirty = true; state.geomDirty = true; state.schedule(); });
     state.mutations = new win.MutationObserver(changes => {
       const selectors = ['div:has(> [data-slot="sidebar"])', '[data-sidebar-right-panel]', '[data-we-surface]', '[data-we-surface-layout]', '[data-we-surface-root]', '[data-slot="settings.section"]', '[role="dialog"]', '[aria-modal]', 'dialog', '[role="alertdialog"]', '.cm-editor', '.xterm', ...state.selectors].join(",");
       // 装饰根即使是本插件节点也要能触发刷新：另一份模块实例刚插进来的孤儿根
@@ -497,15 +664,41 @@ function syncGlassSurfaces(selection) {
       const relevant = node => node && node.nodeType === 1
         && (node.matches('[data-we-surface-root]') || (!weSurfaceOwnNode(node)
           && (node.matches(selectors) || node.querySelector(selectors))));
+      // #485 P4：流式输出会持续改 class/style。这些"化妆"变更 300ms 去抖，避免每帧排一次
+      // 全量 refresh；结构变更（增删节点 / 宿主锚点属性 / 记录目标本身）仍然立即排。
+      let hit = false, cosmetic = true;
       for (const change of changes) {
         if (weSurfaceOwnNode(change.target)) continue;
         if (change.type === "childList") {
-          if ([...change.addedNodes, ...change.removedNodes].some(relevant)) { state.schedule(); break; }
-        } else if (change.target === state.doc.body || change.target === state.doc.documentElement
+          if ([...change.addedNodes, ...change.removedNodes].some(relevant)) { hit = true; cosmetic = false; break; }
+          continue;
+        }
+        // body / documentElement 的 style 变更多数是本插件自己写 CSS 变量（applyGlass 每次
+        // emit 全量重写）。它们不改变表面归属或几何，按化妆变更 300ms 去抖；否则每次 emit
+        // 都会「同步测一遍 + observer 再排一遍」，第二遍纯属自激。
+        const bodyStyleOnly = change.attributeName === "style"
+          && (change.target === state.doc.body || change.target === state.doc.documentElement);
+        const structural = !bodyStyleOnly && (change.target === state.doc.body || change.target === state.doc.documentElement
           || change.attributeName === "data-we-surface-preserve" || change.attributeName === "data-we-surface-layout"
           || [...state.records.keys()].some(el => el === change.target || change.target.contains(el))
-          || change.target.matches(selectors)) { state.schedule(); break; }
+          || change.target.matches(selectors));
+        if (structural) { hit = true; cosmetic = false; break; }
+        if (change.attributeName === "class" || change.attributeName === "style") hit = true;
       }
+      if (!hit) return;
+      // 无论结构还是化妆变更都先把 runtime 记脏：闸内那一轮要靠它判断"隐藏期间到底变没变"。
+      // 但只有结构变更才算"几何真相可能变了"（geomDirty）—— class/style 的化妆变更只影响外观，
+      // 观察到它的那一轮里可以先用候选面集合核对、不重测几何（否则每次切回都要付一次全量布局）。
+      state.dirty = true;
+      if (!cosmetic) state.geomDirty = true;
+      if (state.doc.hidden) state.mutationsWhileHidden = (state.mutationsWhileHidden || 0) + 1;
+      if (cosmetic) {
+        if (!state.cosmeticTimer) {
+          state.cosmeticTimer = win.setTimeout(() => { state.cosmeticTimer = 0; state.schedule(); }, 300);
+        }
+        return;
+      }
+      state.schedule();
     });
     state.mutations.observe(document.documentElement, { subtree: true, childList: true, attributes: true,
       attributeFilter: ["class", "style", "hidden", "open", "data-sidebar-right-open", "data-sidebar-right-panel",
@@ -513,24 +706,68 @@ function syncGlassSurfaces(selection) {
     const listen = (target, name, callback, options) => {
       target.addEventListener(name, callback, options); state.listeners.push(() => target.removeEventListener(name, callback, options));
     };
-    for (const event of ["resize", "scroll", "transitionrun", "transitionend", "animationstart", "animationend"])
+    // resize / scroll 是几何真相变了 ⇒ 记脏（闸内那一轮必须实测）；
+    // transition / animation 的起落只是"有限动画在跑"的信号 ⇒ 只排帧，不记脏。
+    // scroll 单独走 trailing 节流：window capture 会收到**所有**滚动容器（对话流、代码块、
+    // 右栏列表）。内层滚动通常不改变固定面板的几何，而 refresh 要跑整文档 :has + 逐面几何；
+    // 逐帧刷新会让长对话滚动持续掉帧。150ms 的尾随节流已经远快于肉眼可感的错位。
+    listen(win, "resize", state.markDirtyAndSchedule, { capture: true, passive: true });
+    listen(win, "scroll", () => {
+      state.dirty = true;
+      state.geomDirty = true;
+      if (state.scrollTimer) return;
+      state.scrollTimer = win.setTimeout(() => {
+        state.scrollTimer = 0;
+        state.schedule();
+      }, 150);
+    }, { capture: true, passive: true });
+    for (const event of ["transitionrun", "transitionend", "animationstart", "animationend"])
       listen(win, event, state.schedule, { capture: true, passive: true });
     listen(document, "visibilitychange", () => {
       if (document.hidden) {
         if (state.frame !== null) win.cancelAnimationFrame(state.frame);
         state.frame = null;
-        for (const record of state.records.values()) weSurfaceUnmark(record);
-        state.resize.disconnect(); state.observed.clear();
-        if (state.root) { state.root.remove(); state.root = null; }
-      } else state.schedule();
+        if (state.timer) { win.clearTimeout(state.timer); state.timer = 0; }
+        if (state.cosmeticTimer) { win.clearTimeout(state.cosmeticTimer); state.cosmeticTimer = 0; }
+        if (state.scrollTimer) { win.clearTimeout(state.scrollTimer); state.scrollTimer = 0; }
+        clearGate();
+        state.gateDone = false;
+        // #485 v2：隐藏时**不再拆装饰根、不摘标记、不断开 ResizeObserver**。
+        // 旧写法在这里摘掉 18 个面的标记并 remove() 装饰根 —— 这些 DOM 改动让布局变脏，
+        // 回到前台的第一笔几何读必须为整份 52k 节点的文档补一次布局（实测 0.6–0.78s/轮）。
+        // 保留原状 ⇒ 回到前台这一帧只做合成、零布局；隐藏期间本来就不渲染，
+        // 留着这些节点不产生 GPU 开销。真正需要重测时由闸内那一轮兜底。
+        // 隐藏前还没跑完的变更 ⇒ 回到前台时先做结构核对（见 weSurfaceRefresh 的 resume 分支）。
+        state.needsVerify = state.dirty;
+        state.resumeForce = state.geomDirty;
+        state.dirty = false;
+        state.geomDirty = false;
+        state.viewport = { w: win.innerWidth, h: win.innerHeight };
+        state.suspended = true;
+      } else {
+        state.suspended = true; // 先置起，让 noteVisible 走"刚回来"分支（事件可能已晚于观察者回调）
+        state.noteVisible();
+      }
     });
   }
   state.selection = selection || {};
+  const nextSignature = weSurfaceSignature(state.selection);
+  // #485 v2.1：隐藏期间表面输入变了（策略 / 侧栏开关 / 额外选择器）。这些输入不进候选面
+  // 集合，只做候选集核对会把变化当成"干净"跳过；这里直接记脏，恢复时跑完整一轮。
+  if (state.doc.hidden && nextSignature !== state.surfaceSignature) {
+    state.dirty = true;
+    state.geomDirty = true;
+  }
+  state.surfaceSignature = nextSignature;
   const list = typeof sanitizeExtraGlassSelectors === "function" ? sanitizeExtraGlassSelectors(state.selection.extraGlassSelectors) : "";
   state.selectors = (list ? list.split(", ") : []).filter(selector => {
     try { document.querySelector(selector); return true; } catch { return false; }
   });
   if (state.frame !== null) { win.cancelAnimationFrame(state.frame); state.frame = null; }
+  if (state.timer) { win.clearTimeout(state.timer); state.timer = 0; }
+  if (state.cosmeticTimer) { win.clearTimeout(state.cosmeticTimer); state.cosmeticTimer = 0; }
+  if (state.scrollTimer) { win.clearTimeout(state.scrollTimer); state.scrollTimer = 0; }
+  clearGateTimers(state);
   weSurfaceRefresh(state);
 }
 
@@ -555,6 +792,11 @@ function disposeGlassSurfaces() {
 
 function disposeSurfaceState(state) {
   if (!state) return;
+  try { if (state.timer) (state.win || window).clearTimeout(state.timer); } catch { /* ignore */ }
+  try { if (state.cosmeticTimer) (state.win || window).clearTimeout(state.cosmeticTimer); } catch { /* ignore */ }
+  try { if (state.scrollTimer) (state.win || window).clearTimeout(state.scrollTimer); } catch { /* ignore */ }
+  clearGateTimers(state);
+  state.timer = 0; state.cosmeticTimer = 0; state.scrollTimer = 0;
   try { if (state.doc[WE_SURFACE_RUNTIME_KEY] === state) delete state.doc[WE_SURFACE_RUNTIME_KEY]; } catch { /* ignore */ }
   if (state.frame !== null && state.win) state.win.cancelAnimationFrame(state.frame);
   try { state.mutations.disconnect(); } catch { /* ignore */ }
@@ -576,6 +818,50 @@ function disposeSurfaceState(state) {
 /** 高级兼容信息的数据源：不含宿主文本、DOM 引用或任意样式值。 */
 function weGlassSurfaceStatus() {
   return weSurfaceRuntime ? [...weSurfaceRuntime.records.values()].map(({ id, mode, reason }) => ({ id, mode, reason })) : [];
+}
+
+// #270：把整段表面同步的耗时记进主包的相位记录（跨 bundle 走 globalThis）。
+// 表面同步是已知最贵的一段（getClientRects / 观察者重建），stall 行靠它二分。
+function syncGlassSurfaces(selection, opts) {
+  const now = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+  // #485 v2：回到可见后的闸窗口内，**所有**入口都不做同步 refresh（不只是 emit 链）：
+  //   · 表面输入没变 ⇒ 表面本来就是对的（装饰根与标记在隐藏时也不再被拆），连一轮都不排；
+  //   · 表面输入变了 ⇒ 只把新输入写进 runtime，交给闸内那一轮（不在这里同步测几何）。
+  // 窗口外保持原来的同步语义 —— 行切换、显式 resync 等调用点都依赖"函数返回时表面已更新"。
+  const state = weSurfaceRuntime;
+  if (state) state.noteVisible();
+  const gateOpen = state && !state.doc.hidden && state.visibleAt && now() - state.visibleAt < WE_VISIBLE_GATE_MS;
+  if (gateOpen) {
+    const signature = weSurfaceSignature(selection);
+    if (signature === state.surfaceSignature) {
+      // 输入一模一样：要么闸内那一轮还没跑（排上它），要么已经跑过了（什么都不用做）。
+      if (!(state.lastRefreshAt >= state.visibleAt)) { try { state.scheduleGatedRound(); return; } catch { /* 落到下面同步跑 */ } }
+      else return;
+    } else {
+      state.surfaceSignature = signature;
+      state.selection = selection || {};
+      try {
+        const list = typeof sanitizeExtraGlassSelectors === "function" ? sanitizeExtraGlassSelectors(state.selection.extraGlassSelectors) : "";
+        state.selectors = (list ? list.split(", ") : []).filter(selector => {
+          try { document.querySelector(selector); return true; } catch { return false; }
+        });
+      } catch { /* 选择器清洗失败就沿用上一份，闸内那一轮仍会跑 */ }
+      state.dirty = true;
+      // #485 v2.1：闸内那一轮如果已经跑过，`scheduleGatedRound()` 会因为 gateDone 直接
+      // 返回 ⇒ 这次输入变化被吞到下一次外部事件。交给 `schedule()`：gateDone 时会补尾轮，
+      // 没跑过时仍排闸内那一轮。
+      try { state.schedule(); return; } catch { /* 排队失败就按原路径同步跑 */ }
+    }
+  }
+  const t0 = now();
+  try {
+    return syncGlassSurfacesCore(selection);
+  } finally {
+    try {
+      const mark = globalThis.__wePerfMark;
+      if (typeof mark === "function") mark("glass-surfaces", now() - t0);
+    } catch { /* 打点是增强，失败不影响表面同步 */ }
+  }
 }
 
 export { weResolveSurface, syncGlassSurfaces, disposeGlassSurfaces, pruneGlassSurfaces, weGlassSurfaceStatus };

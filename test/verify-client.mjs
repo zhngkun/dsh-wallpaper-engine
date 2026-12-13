@@ -441,7 +441,7 @@ const sandbox = {
   window: {
     __ModuleLoader__: { load: (h) => { cap.handoffs.push(h); } },
     setTimeout: (fn, ms) => {
-      const token = { fn, ms, cleared: false };
+      const token = { fn, ms, cleared: false, via: 'window' };
       rotationTimers.push(token);
       return token;
     },
@@ -452,13 +452,13 @@ const sandbox = {
   // 只用裸全局的代码路径（live 心跳、转码进度轮询）否则会静默抛错，
   // 让这类行为断言变成假绿。
   setTimeout: (fn, ms) => {
-    const token = { fn, ms, cleared: false };
+    const token = { fn, ms, cleared: false, via: 'bare' };
     rotationTimers.push(token);
     return token;
   },
   clearTimeout: (token) => { if (token) token.cleared = true; },
   setInterval: (fn, ms) => {
-    const token = { fn, ms, cleared: false, interval: true };
+    const token = { fn, ms, cleared: false, interval: true, via: 'interval' };
     rotationTimers.push(token);
     return token;
   },
@@ -1159,8 +1159,18 @@ setTimeout(async () => {
         'D-6(b) ⑥ picker recomputes visibleTabs once per render (no cached snapshot)');
       assert.ok(code.includes('const owner = TAB_SECTION_OWNER[t.id];'),
         'D-6(b) ⑥ emitted bundle keeps the single-source owner map');
-      assert.ok(code.includes('React.useState(() => resolvePickerTab(readSavedPickerTab()))'),
-        'D-6(b) ⑥ initial activeTab goes through resolvePickerTab (never a gated tab)');
+      // #496 第一刀：初始页签改走 pickerInitialTab()（先结算「上次挂载有没有画完」再 resolve）。
+      //   判据保留原来的意图 —— **初始值必须经过 resolvePickerTab**，不能直接吃存档：
+      //   直接 `readSavedPickerTab()` 会把被 gate 的页签（甚至上次卡死的那一页）塞成首帧激活页。
+      assert.ok(code.includes('React.useState(() => pickerInitialTab())'),
+        'D-6(b) ⑥ initial activeTab is wired through pickerInitialTab()');
+      assert.ok(!code.includes('React.useState(() => readSavedPickerTab())'),
+        'D-6(b) ⑥ initial activeTab must not bypass resolvePickerTab (raw saved tab)');
+      const initBody = bodyOf('pickerInitialTab');
+      assert.ok(initBody.includes('resolvePickerTab('),
+        'D-6(b) ⑥ pickerInitialTab still resolves through resolvePickerTab (never a gated tab)');
+      assert.ok(initBody.includes('readSavedPickerTab()'),
+        'D-6(b) ⑥ pickerInitialTab still honors the saved tab (the fallback is a repair, not a reset)');
       assert.ok(/visibleTabs\.map\(\(t\) => React\.createElement\("button"/.test(code),
         'D-6(b) ⑥ tab buttons render from the visible table (gated tab has no button)');
       assert.ok(code.includes('"calc((100% - 6px) / " + visibleTabs.length'),
@@ -1171,6 +1181,131 @@ setTimeout(async () => {
         'D-6(b) ⑥ tabIdx is derived from visibleTabs');
       console.log('D-6(b) tab gate: empty-registry tabs = ' + idsOf(empty).join('/')
         + ' · with-library tabs = ' + idsOf(present).join('/'));
+    }
+
+    // ── #496 第一刀：加载看门狗（src/client/picker-tabs.js）──────────────────────────
+    //    守的是"卡死一次之后再也进不去设置"这条闭环：卡死页被记忆下来 ⇒ 每次启动都撞同一面墙。
+    //    判据直接跑实现函数体（braceBody 切片），不是在断言里重写一遍语义 —— 实现改口径会当场红。
+    //    三条负对照各对应一条口径：
+    //      ③ 同一轮里另一份实例刚写的标记不算崩溃（否则用户被无端踹回壁纸库）；
+    //      ① 标记必须落 localStorage（写 sessionStorage 的变异体在重启后收不到标记）；
+    //      ⑤ 回落必须改写入档（只回落不落盘 ⇒ 下次启动照旧撞墙）。
+    {
+      const src = clientText().replace(/\r\n/g, '\n');
+      const bodyOf = (name) => {
+        const b = braceBody(src, name);
+        assert.ok(typeof b === 'string' && b.length > 0, '看门狗装置自检：' + name + ' 的函数体切出来了');
+        return b;
+      };
+      const MOUNT_KEY = 'dsh-wallpaper-engine:picker-mount';
+      const TAB_KEY = 'dsh-wallpaper-engine:picker-tab';
+      // 慢挂载门槛从**实现**里取（不在判据里重写一遍数值）：改门槛就改一处，判据跟着走。
+      const slowLit = (() => {
+        const m = src.match(/const PICKER_MOUNT_SLOW_MS = (\d+);/);
+        assert.ok(m, '看门狗装置自检：src 里切得出 PICKER_MOUNT_SLOW_MS');
+        return m[1];
+      })();
+      const makeGuard = (startedAt) => new Function('localStorage', 'reportClientDiag',
+        'const PICKER_TAB_KEY = ' + JSON.stringify(TAB_KEY) + ';\n'
+        + 'const PICKER_MOUNT_KEY = ' + JSON.stringify(MOUNT_KEY) + ';\n'
+        + 'const PICKER_PAGE_STARTED_AT = ' + startedAt + ';\n'
+        + 'const PICKER_MOUNT_SLOW_MS = ' + slowLit + ';\n'
+        + 'const PICKER_TABS = [{ id: "library" }, { id: "appearance" }, { id: "playback" }];\n'
+        + 'const PICKER_TAB_LEGACY = {};\n'
+        + 'function visiblePickerTabs() { return PICKER_TABS; }\n'
+        + 'function resolvePickerTab(id) { return PICKER_TABS.some((t) => t.id === id) ? id : PICKER_TABS[0].id; }\n'
+        + 'function readSavedPickerTab() {' + bodyOf('readSavedPickerTab') + '}\n'
+        + 'function readPickerJson(key) {' + bodyOf('readPickerJson') + '}\n'
+        + 'function writePickerJson(key, value) {' + bodyOf('writePickerJson') + '}\n'
+        + 'function dropPickerJson(key) {' + bodyOf('dropPickerJson') + '}\n'
+        + 'function beginPickerTabMount(tab) {' + bodyOf('beginPickerTabMount') + '}\n'
+        + 'function endPickerTabMount(tab) {' + bodyOf('endPickerTabMount') + '}\n'
+        + 'function consumeCrashedPickerTabMounts() {' + bodyOf('consumeCrashedPickerTabMounts') + '}\n'
+        + 'function pickerInitialTab() {' + bodyOf('pickerInitialTab') + '}\n'
+        + 'return { beginPickerTabMount, endPickerTabMount, consumeCrashedPickerTabMounts, pickerInitialTab };');
+      const NOW = 1000000000000;
+      const store = (seed) => {
+        const m = new Map(Object.entries(seed || {}));
+        return {
+          getItem: (k) => (m.has(k) ? m.get(k) : null),
+          setItem: (k, v) => { m.set(k, String(v)); },
+          removeItem: (k) => { m.delete(k); },
+        };
+      };
+      const diag = [];
+
+      // ① 正路：挂载开始写标记，首帧画完摘掉（不留现场）。
+      let s = store();
+      let g = makeGuard(NOW)(s, (e) => diag.push(e));
+      g.beginPickerTabMount('appearance');
+      assert.ok(s.getItem(MOUNT_KEY), '看门狗 ①：挂载开始必须落标记（否则卡死无从判定）');
+      g.endPickerTabMount('appearance');
+      assert.equal(s.getItem(MOUNT_KEY), null, '看门狗 ①：正常画完必须摘掉标记，不留假阳性');
+
+      // ①b 「画出来了但很慢」：标记照样摘掉（不算崩溃），但必须留一条取证行 ——
+      //    #496 要回答"是慢还是死"，两种失败形态不能挤在同一条日志里。
+      s = store({ [MOUNT_KEY]: JSON.stringify({ appearance: Date.now() - 4000 }) });
+      const slowDiag = [];
+      makeGuard(NOW)(s, (e, d) => slowDiag.push(e + ':' + d)).endPickerTabMount('appearance');
+      assert.ok(slowDiag.some((x) => x.startsWith('picker-mount-slow:')),
+        '看门狗 ①b：慢挂载必须留取证行（tab + 毫秒）');
+      assert.equal(s.getItem(MOUNT_KEY), null, '看门狗 ①b：慢挂载仍算"画完了"，标记要摘掉');
+
+      // ①c 记账表被写成数组：不得让标记静默消失（`typeof [] === "object"` ⇒ `book[tab]` 会挂成
+      //    非索引属性，`JSON.stringify` 时被丢掉），必须按"没有"重建一张对象表。
+      s = store({ [MOUNT_KEY]: '[]' });
+      makeGuard(NOW)(s, (e) => diag.push(e)).beginPickerTabMount('appearance');
+      const rebuilt = JSON.parse(s.getItem(MOUNT_KEY));
+      assert.ok(rebuilt && !Array.isArray(rebuilt) && rebuilt.appearance > 0,
+        '看门狗 ①c：数组形态的旧值不能把记账表吃掉（标记会静默失效）');
+
+      // ② 上一轮留下的标记 = 崩溃页；结算返回它，并且当场清掉（否则每次启动都判一次）。
+      s = store({ [MOUNT_KEY]: JSON.stringify({ appearance: NOW - 5000 }) });
+      g = makeGuard(NOW)(s, (e) => diag.push(e));
+      assert.deepEqual(g.consumeCrashedPickerTabMounts(), ['appearance'],
+        '看门狗 ②：本页加载之前写下、一直没摘掉的页签判为"上次没画完"');
+      assert.equal(s.getItem(MOUNT_KEY), null, '看门狗 ②：结算后必须清空，否则用户永远回不到自己的页签');
+
+      // ③ 负对照：同一轮里另一份实例刚写的标记不算崩溃（设置页与侧栏抽屉同时挂载）。
+      s = store({ [MOUNT_KEY]: JSON.stringify({ library: NOW + 10 }) });
+      assert.deepEqual(makeGuard(NOW)(s, (e) => diag.push(e)).consumeCrashedPickerTabMounts(), [],
+        '看门狗 ③ 负对照：本页加载之后写的标记 = 正在挂载，不是崩溃证据');
+      assert.ok(s.getItem(MOUNT_KEY), '看门狗 ③：不能顺手擦掉另一份实例的挂号');
+
+      // ④ 多页记账：只有旧的算崩溃，新的原样留着。
+      s = store({ [MOUNT_KEY]: JSON.stringify({ appearance: NOW - 5000, library: NOW + 10 }) });
+      assert.deepEqual(makeGuard(NOW)(s, (e) => diag.push(e)).consumeCrashedPickerTabMounts(), ['appearance'],
+        '看门狗 ④：按页签记账，只有旧标记算崩溃');
+      assert.deepEqual(JSON.parse(s.getItem(MOUNT_KEY)), { library: NOW + 10 },
+        '看门狗 ④：新标记必须留在表里（它还在挂载）');
+
+      // ⑤ 初始页签：存档页正是崩溃页 ⇒ 回落到首个可见页签，并把回落值写回记忆。
+      s = store({ [TAB_KEY]: 'appearance', [MOUNT_KEY]: JSON.stringify({ appearance: NOW - 5000 }) });
+      g = makeGuard(NOW)(s, (e) => diag.push(e));
+      assert.equal(g.pickerInitialTab(), 'library', '看门狗 ⑤：卡死页不得自动恢复（否则无限卡死闭环还在）');
+      assert.equal(s.getItem(TAB_KEY), 'library',
+        '看门狗 ⑤ 负对照：回落值必须落盘（只回落不落盘 ⇒ 下次启动照旧撞墙）');
+
+      // ⑥ 正对照：没有崩溃标记时，存档照旧生效（这条是"修复不是重置"的对照组）。
+      s = store({ [TAB_KEY]: 'appearance' });
+      assert.equal(makeGuard(NOW)(s, (e) => diag.push(e)).pickerInitialTab(), 'appearance',
+        '看门狗 ⑥ 正对照：没有崩溃现场时，用户记住的页签照旧生效');
+
+      // ⑦ 口径①：标记必须落 localStorage。写 sessionStorage 的变异体在桌面端重启后收不到标记，
+      //    看门狗会静默失效 —— 这正是最容易写错、也最难在测试里看见的一处。
+      const codeOnly = src.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+      assert.ok(codeOnly.includes('localStorage.setItem(key'),
+        '看门狗 ⑦：记账表必须走 localStorage（读/写都经 readPickerJson / writePickerJson）');
+      assert.ok(codeOnly.includes('writePickerJson(PICKER_MOUNT_KEY'),
+        '看门狗 ⑦：挂载标记必须写进记账表（PICKER_MOUNT_KEY）');
+      assert.ok(!codeOnly.includes('sessionStorage'),
+        '看门狗 ⑦ 负对照：不得用 sessionStorage（重启即清空，看门狗永远等不到标记）');
+
+      // ⑧ 接线：首帧 effect 的 cleanup 也要补摘一次挂号 —— 兜「两次切页签间隔 <2 帧」与
+      //    「面板在首帧之前卸载」。只写不摘的话这两种窄情况会留成假阳性（下次启动误回落）。
+      assert.ok(src.includes('endPickerTabMount(activeTab);'),
+        '看门狗 ⑧：首帧 effect 的 cleanup 必须补摘一次挂号');
+      console.log('看门狗（#496 第一刀）：记账/结算/回落/清理 十条判据全过');
     }
 
     // ── 「扩展」页签（第六个）：一个**模块容器** —— 表里没模块时只画空态 ──
@@ -1698,6 +1833,55 @@ setTimeout(async () => {
     assert.ok(treeText.includes('需先开启内圆角'), 'Beta 关闭时主题基底卡必须显示锁定门控状态');
     assert.equal(bodyEl.attributes['data-we-theme-base'], undefined,
       'Beta 内圆角关闭时 body 绝不得挂 data-we-theme-base（避免无挖孔内圆角时基底诡异）');
+    // ── #477 回归：开启 Beta 内圆角后，两套新增冷色基底（玄紫夜阑 / 冰蓝极光）可渲染并生效 ──
+    const betaSwitch = findCtlInput(tree, '启用 Prismux 内圆角玻璃（Beta）');
+    assert.ok(betaSwitch, 'Beta 内圆角主开关在场');
+    betaSwitch.props.onChange({ target: { checked: true } });
+    tree = renderPicker();
+    treeText = JSON.stringify(tree);
+    assert.ok(treeText.includes('玄紫夜阑') && treeText.includes('冰蓝极光'),
+      '#477：Beta 开启后主题基底必须展示新增两套冷色（玄紫夜阑 + 冰蓝极光）');
+    assert.equal((treeText.match(/"className":"we-theme-base-swatch"/g) || []).length, 8,
+      '#477：主题基底缩略色块应为 8 套');
+    const findBaseBtn = (root, labelText) => {
+      let hit = null;
+      (function walk(node) {
+        if (hit || !node || typeof node !== 'object') return;
+        if (Array.isArray(node)) { node.forEach(walk); return; }
+        if (node.type === 'button' && String(node.props?.className || '').includes('we-theme-base-pill')
+            && JSON.stringify(node.children || []).includes(labelText)) { hit = node; return; }
+        if (Array.isArray(node.children)) node.children.forEach(walk);
+      })(root);
+      return hit;
+    };
+    const obsBtn = findBaseBtn(tree, '玄紫夜阑');
+    const iceBtn = findBaseBtn(tree, '冰蓝极光');
+    assert.ok(obsBtn && iceBtn, '#477：玄紫夜阑与冰蓝极光按钮节点均存在');
+    obsBtn.props.onClick();
+    assert.equal(bodyEl.attributes['data-we-theme-base'], 'obsidian-violet',
+      '#477：点击玄紫夜阑后 body[data-we-theme-base] 切换为 obsidian-violet');
+    iceBtn.props.onClick();
+    assert.equal(bodyEl.attributes['data-we-theme-base'], 'ice-blue-aurora',
+      '#477：点击冰蓝极光后 body[data-we-theme-base] 切换为 ice-blue-aurora');
+    // ── Beta 底栏状态数据纳入玻璃：开启 Beta 默认开、可单独开关、关 Beta 随主开关收起 ──
+    assert.equal(bodyEl.attributes['data-we-beta-status-dock'], 'on',
+      '开启 Beta 内圆角时底栏状态条纳入玻璃必须默认生效（data-we-beta-status-dock=on）');
+    const statusDockSwitch = findCtlInput(tree, '底栏状态数据纳入玻璃');
+    assert.ok(statusDockSwitch && statusDockSwitch.props.checked === true,
+      'Beta 开启时「底栏状态数据纳入玻璃」子开关在场且默认勾选');
+    statusDockSwitch.props.onChange({ target: { checked: false } });
+    assert.equal(bodyEl.attributes['data-we-beta-status-dock'], undefined,
+      '关闭「底栏状态数据纳入玻璃」后必须移除 data-we-beta-status-dock');
+    findCtlInput(renderPicker(), '底栏状态数据纳入玻璃').props.onChange({ target: { checked: true } });
+    assert.equal(bodyEl.attributes['data-we-beta-status-dock'], 'on',
+      '重新开启「底栏状态数据纳入玻璃」后恢复 data-we-beta-status-dock=on');
+    // 还原 Beta 开关以免影响后续非 Beta 玻璃色测试
+    findBaseBtn(renderPicker(), '纯净官方').props.onClick();
+    findCtlInput(renderPicker(), '启用 Prismux 内圆角玻璃（Beta）').props.onChange({ target: { checked: false } });
+    assert.equal(bodyEl.attributes['data-we-beta-status-dock'], undefined,
+      '关闭 Beta 内圆角主开关后底栏状态条门控属性一并摘除');
+    assert.equal(findCtlInput(renderPicker(), '底栏状态数据纳入玻璃'), null,
+      '关闭 Beta 内圆角主开关后子开关收起不展示');
     // ── 切换至「液态玻璃与圆角」子页签：验证玻璃颜色 / 分主题 / 区域玻璃 / 侧栏圆角 ──
     setAppearanceSubTab('glass');
     tree = renderPicker();
@@ -1918,6 +2102,23 @@ setTimeout(async () => {
     tree = renderSidePane();
     assert.equal(findSliderRow(tree, '侧栏模糊'), null, '重新切回跟随 ⇒ 侧栏滑块收起');
     assert.equal(findSliderRow(tree, '内容面透明度'), null, '重新切回跟随 ⇒ 内容面滑块收起');
+
+    // ── 「其他区域玻璃」（P2）：分组 / 说明 / 能力标签 / 三态一次落地 ────────────
+    // 原名「更多工作台分区」：8 项里只有内容面是工作台分区，其余混在一起且没有说明。
+    treeText = JSON.stringify(tree);
+    assert.ok(treeText.includes('其他区域玻璃'), '分区头已改名「其他区域玻璃」');
+    assert.ok(treeText.includes('工作台') && treeText.includes('对话与正文') && treeText.includes('浮层与卡片'),
+      '按「工作台 / 对话与正文 / 浮层与卡片」分组渲染');
+    assert.ok(treeText.includes('实底去霜'), '浮层类卡片带能力标签「实底去霜」');
+    assert.ok(treeText.includes('鼠标悬停时宿主弹出的信息卡'), '卡片带「这是什么面」的说明（hint）');
+    // 三态一次落地：关闭 ⇒ 卡片显示已关闭；跟随 ⇒ 回跟随全局（处理器由 P2 组单测覆盖）
+    clickZoneMode(tree, '悬停卡', '关闭');
+    tree = renderSidePane();
+    assert.ok(JSON.stringify(tree).includes('已关闭 · 保持实底'), '关闭悬停卡 ⇒ 卡片显示已关闭');
+    clickZoneMode(tree, '悬停卡', '跟随');
+    tree = renderSidePane();
+    assert.ok(JSON.stringify(tree).includes('跟随全局'), '悬停卡切回跟随 ⇒ 卡片回「跟随全局」');
+    assert.ok(treeText.includes('全部跟随全局'), '「其他区域玻璃」头上有「全部跟随全局」入口');
 
     // ── 「字体」已并入「外观」：老的 localStorage 页签值必须迁移过去（不能把用户甩回「壁纸」）。──
     setTab('font');
@@ -2909,10 +3110,9 @@ setTimeout(async () => {
       if (i >= 0) out[i] = '4:' + out[i].slice(2);
       return out;
     };
-    // 2026-12-01：卡片新增「来源」徽标（.we-picker__card-source）⇒ 三份 golden 按
-    // WE_SEQ_DUMP 重新录制（NORMAL +2 令牌/张；BATCH 勾选态不渲染两枚角标，保持不变；
-    // HIDDEN 只含少数条目）。结构判据本身没变，仍是逐项相等 + 层级敏感。
-    const EXPECTED_NORMAL = [
+    // 2026-12-06：卡片顶部「类型 + 来源 + 运行态」收进横向并排容器（.we-picker__card-tags）⇒ NORMAL 按
+    // WE_SEQ_DUMP 重新录制（+1 容器令牌/张、子角标层级 4→5；BATCH/HIDDEN 保持不变）。
+    const EXPECTED_NORMAL_HEAD = [
       "0:we-picker__modal 1:we-picker__modal-head 2:we-picker__modal-head-left 3:we-vinyl 3:we-vinyl--playing 3:we-vinyl--sm",
       "4:we-vinyl__cover 5:we-vinyl__empty 4:we-vinyl__hole 3:we-picker__modal-title 2:we-picker__btn 1:we-picker__modal-tabs",
       "2:we-picker__btn 2:we-picker__tab 2:we-picker__tab--active 2:we-picker__btn 2:we-picker__tab 2:we-picker__btn",
@@ -2925,47 +3125,18 @@ setTimeout(async () => {
       "6:we-picker__rating-check 5:we-picker__rating-toggle 5:we-picker__rating-toggle--on 6:we-picker__rating-check 3:we-picker__orientation-menu 3:we-picker__type-menu",
       "4:we-picker__type-btn 5:we-picker__rating-text 5:we-picker__rating-caret 4:we-picker__rating-list 5:we-picker__rating-toggle 5:we-picker__rating-toggle--on",
       "6:we-picker__rating-check 5:we-picker__rating-toggle 6:we-picker__rating-check 5:we-picker__rating-toggle 6:we-picker__rating-check 2:we-picker__grid",
-      "3:we-picker__card 4:we-picker__card-close 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title",
-      "4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder 4:we-picker__card-type 4:we-picker__card-source",
-      "4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide 3:we-picker__card 4:we-picker__card-placeholder",
-      "4:we-picker__card-type 4:we-picker__card-source 4:we-picker__card-source--import 4:we-picker__card-title 4:we-picker__card-del 4:we-picker__card-hide",
-      "1:we-picker__modal-foot 2:we-picker__hint",
+      "3:we-picker__card 4:we-picker__card-close",
     ].join(' ').split(' ');
+    const EXPECTED_NORMAL_CARD = [
+      "3:we-picker__card", "4:we-picker__card-placeholder", "4:we-picker__card-tags",
+      "5:we-picker__card-type", "5:we-picker__card-source", "5:we-picker__card-source--import",
+      "4:we-picker__card-title", "4:we-picker__card-del", "4:we-picker__card-hide",
+    ];
+    const EXPECTED_NORMAL = [
+      ...EXPECTED_NORMAL_HEAD,
+      ...Array.from({ length: 29 }, () => EXPECTED_NORMAL_CARD).flat(),
+      "1:we-picker__modal-foot", "2:we-picker__hint",
+    ];
     const EXPECTED_BATCH = [
       "0:we-picker__modal 1:we-picker__modal-head 2:we-picker__modal-head-left 3:we-vinyl 3:we-vinyl--playing 3:we-vinyl--sm",
       "4:we-vinyl__cover 5:we-vinyl__empty 4:we-vinyl__hole 3:we-picker__modal-title 2:we-picker__btn 1:we-picker__modal-tabs",
@@ -3014,7 +3185,7 @@ setTimeout(async () => {
     if (process.env.WE_SEQ_DUMP) console.log('SEQ_NORMAL_JSON=' + JSON.stringify(seqNormal));
     // 绝对锚点（不读 golden）：否则"两边都空"也算相等。
     if (!process.env.WE_SEQ_DUMP) {
-      assert.equal(seqNormal.length, 308, '绝对锚点：普通视图的 class 令牌数（空序列不得算通过）');
+      assert.equal(seqNormal.length, 337, '绝对锚点：普通视图的 class 令牌数（空序列不得算通过）');
       assert.ok(collectCards(modalRoot).length >= 25, '绝对锚点：模态框里的卡片数 ≥ 25（关闭卡 + 首窗 29 张）');
       assert.ok(classSequenceMatches(seqNormal, EXPECTED_NORMAL), '普通视图：模态框标记序列与下钻改版后逐字一致（golden 录自虚拟窗口形态）');
     }
@@ -4343,7 +4514,8 @@ setTimeout(async () => {
       const migratedV5 = sanitizeFromSchema({ settingsVersion: 5, glassColor: '#0d1524' }, 'host') || {};
       assert.deepEqual(migratedV5.glassColor, { light: '#0d1524', dark: '#0d1524' },
         'v5 老存档 ⇒ 迁移后玻璃色是一对');
-      assert.equal(migratedV5.settingsVersion, 8, '规范化后版本号盖成当前值');
+      assert.equal(migratedV5.settingsVersion, sanitizeFromSchema({}, 'host').settingsVersion,
+        '规范化后版本号盖成当前值（对照同一入口规范化空档的版本，不写死数字：抬版本时这条不该红）');
       // 读容忍的**真实入口**：带当前版本的档**不过迁移** ⇒ 标量只能由 `readGlassColors` 自己认。
       // ⚠️ 来路（ADR-0011 D6 之后）：**手改的 config.json**（本机那份就是标量 + 旧版本号，绕过迁移直传）、
       //    **作废后仍留在盘上的用户层旧预设**、以及测试台架自造的输入。
@@ -4521,14 +4693,16 @@ setTimeout(async () => {
     // 否则真正内嵌 MP4 的场景首屏会掉到静态帧（实测 35 个场景里有 3 个）。
     {
       const before = inventoryCalls.length;
-      const tick = rotationTimers.filter((t) => !t.cleared && t.ms === 3000);
+      // 只看 `window.setTimeout` 的 3000ms：sceneVideo 补拉走 window.setTimeout；
+      // 玻璃行状态探测走裸 setTimeout（同一沙箱，不能混为一谈）。
+      const tick = rotationTimers.filter((t) => !t.cleared && t.ms === 3000 && t.via === 'window');
       assert.ok(tick.length >= 1,
         '启动加载完 inventory 后必须安排一次 sceneVideo 时序补拉（3000ms 定时器）');
       for (const t of tick) { t.cleared = true; t.fn(); }
       await new Promise((r) => { setTimeout(r, 40); });
       assert.equal(inventoryCalls.length, before + 1,
         'sceneVideo 补拉必须真的重拉一次 inventory');
-      assert.ok(!rotationTimers.some((t) => !t.cleared && t.ms === 3000),
+      assert.ok(!rotationTimers.some((t) => !t.cleared && t.ms === 3000 && t.via === 'window'),
         'sceneVideo 补拉只做一次：补拉自身不得再排定时器（否则变成轮询）');
       console.log('sceneVideo 时序补拉（一次 · 不自触发）: ok');
     }
@@ -4794,7 +4968,7 @@ setTimeout(async () => {
     return src.slice(i, j === -1 ? src.indexOf('\n  export {', i) : j);
   };
   const SUB_RENDERERS = ['qpRenderRow', 'qpRenderCard', 'qpRenderSpacer', 'qpRenderCurrent',
-    'qpRenderRotation', 'qpRenderTabs', 'qpRenderPropsButton', 'qpRenderAppearancePane',
+    'qpRenderRotation', 'qpRenderTabs', 'qpRenderWallpaperPane', 'qpRenderAppearancePane',
     'qpRenderPlaybackPane', 'qpRenderViewBar', 'qpRenderList', 'qpRenderFoot',
     'qpRenderLibrarySection'];
   const qpStart = src.indexOf('function QuickPanel(');
@@ -4808,7 +4982,10 @@ setTimeout(async () => {
   assert.ok(assy.includes('qpRenderCurrent(sel, current, playbackLive)')
     && bodyOf('qpRenderPlaybackPane').includes('qpRenderRotation(sel, groups, playable)')
     && assy.includes('qpRenderTabs(qpTab, switchQpTab)')
-    && assy.includes('qpRenderLibrarySection(') && assy.includes('qpRenderFoot(foot)'),
+    // 壁纸档的装配挪进 qpRenderWallpaperPane（二级 bar + 三档内容，见 #503）：
+    // 装配点调它、它再调库那一节 —— 两级都在工厂作用域里。
+    && assy.includes('qpRenderWallpaperPane(') && bodyOf('qpRenderWallpaperPane').includes('qpRenderLibrarySection(')
+    && assy.includes('qpRenderFoot(foot)'),
     'QuickPanel 必须是"派生 + 装配"：直接调子渲染器');
   assert.ok(!assy.includes('we-qp__item') && !assy.includes('we-qp__card') && !assy.includes('we-qp__current')
     && !assy.includes('we-qp__viewbar') && !assy.includes('we-qp__foot') && !assy.includes('we-qp__library'),
@@ -6220,6 +6397,1075 @@ setTimeout(async () => {
   const crlfNav = navSrc.replace(/\n/g, '\r\n');
   assert.notEqual(toLegacySpan(crlfNav), crlfNav, '装置自检：CRLF 检出上负对照①的变异也必须落地');
   assert.notEqual(toPropClass(crlfNav), crlfNav, '装置自检：CRLF 检出上负对照②的变异也必须落地');
+}
+
+// ── 调色板 Dashboard 自触发 pill 展开（模式 f：控件打开面板）────────────────────
+// 改造前：`.we-cp-dashboard` 零 transition，`open &&` 条件渲染硬切 —— 面板凭空出现、
+// 凭空消失，用户会以为点错了。改造后：面板自 pill 所在的那一角缩放展开，关闭有退场；
+// 入场必须**两段式**（插入时只有起点态，下一帧才加 is-open）—— 插入即终态的元素不会对
+// 初始样式起 CSS Transition，入场会静默不播（评审 M3）。
+//
+// 判据分两层：① 代码 / 样式静态判据（剥注释：文件头与实现注释里会写这些类名的来历，
+// 字面量匹配会误伤）；② 行为判据：迷你 React 跑**真组件源码**，点按钮 / 走 rAF /
+// 造 transitionend，断言「完成」走退场、入场两段式、关闭清理在途定时器。
+{
+  const popSrc = readFileSync(new URL('../src/ui/color-popover.js', import.meta.url), 'utf8');
+  const cssSrc = readFileSync(new URL('../src/styles/prismux.js', import.meta.url), 'utf8');
+  const popCode = stripComments(popSrc);
+  const cssCode = stripComments(cssSrc);
+
+  // ① 展开原点跟着面板相对 pill 的方位翻面（默认右上；被挤到上方/左侧时取反）。
+  assert.ok(/transformOrigin: origin\.x \+ " " \+ origin\.y/.test(popCode),
+    '面板没有按 pill 方位设置 transform-origin（会从离 pill 最远的一角长出来）');
+  assert.ok(/flippedX \? "left" : "right"/.test(popCode) && /flippedY \? "bottom" : "top"/.test(popCode),
+    '展开原点没有随面板翻面（被挤到上方/左侧时仍从原角长出来）');
+
+  // ② 关闭走退场，不是条件渲染硬切：DOM 要留一拍，退场播完才卸载。
+  assert.ok(/\(open \|\| leaving\) && React\.createElement/.test(popCode),
+    '面板仍是条件渲染硬切（open &&）—— 关闭时凭空消失');
+  assert.ok(/const beginClose = \(\) => \{\s*\n\s*setOpen\(false\);\s*\n\s*setLeaving\(true\);/.test(popCode),
+    '关闭没有先播退场再卸载');
+  // 「完成」是最高频的关闭方式：必须与点外部 / Esc / 别的面板打开同走 beginClose。
+  // 旧写法 `onClick: () => setOpen(false)` 会绕过退场立即卸载（评审 M2）—— 行为面由
+  // 下面的迷你 React 判据覆盖，这里先钉住接线，避免被改回去。
+  const footOnClick = (popCode.match(/className: "we-cp-foot-btn is-done",\s*onClick: ([^,\n]+),/) || [])[1];
+  assert.equal(footOnClick, 'beginClose',
+    '「完成」按钮没有走 beginClose（会绕过退场、硬切卸载）');
+  // 兜底定时器：reduced-motion 下没有位移过渡，transitionend 可能不来，面板会永远留在 DOM 上。
+  assert.ok(/setTimeout\(done, WE_CP_EXIT_MS \+ 60\)/.test(popCode),
+    '退场没有兜底定时器（reduced-motion 下 transitionend 不来，面板会永远挡住下面的元素）');
+
+  // ③ 样式：只动 transform / opacity（不碰 width / height / top / left，避免布局重排）。
+  const dashRule = (cssCode.match(/\.we-cp-dashboard \{[\s\S]*?\n {2}\}/) || [''])[0];
+  assert.ok(/transform: scale\(0\.92\)/.test(dashRule) && /opacity: 0;/.test(dashRule),
+    '起点态不是"缩在原点 + 透明"');
+  assert.ok(/\.we-cp-dashboard\.is-open \{[\s\S]{0,120}?transform: scale\(1\)/.test(cssCode),
+    '终态没有放回 scale(1)');
+  assert.ok(!/(transition|animation)[^;]*\b(width|height|top|left|margin|padding)\b/.test(dashRule),
+    '过渡里出现了触发布局重排的属性（只许 transform / opacity）');
+  assert.ok(/transition:\s*\n\s*transform 230ms cubic-bezier\(0\.32, 0\.72, 0, 1\)/.test(dashRule),
+    '展开曲线 / 时长不是 230ms cubic-bezier(.32,.72,0,1)');
+
+  // ④ 减弱动态效果：去掉位移与缩放，只留约 150ms 的淡入淡出（状态切换本身不能丢）。
+  // ⚠️ 样式表里有**多个** prefers-reduced-motion 块（别的组件也有），必须找
+  //    `.we-cp-dashboard` 规则**之后**的那一个 —— 用 indexOf 从文件头找会命中无关的那个。
+  const dashAt = cssCode.indexOf('.we-cp-dashboard {');
+  assert.ok(dashAt > 0, '样式里没有 .we-cp-dashboard 规则');
+  const reducedAt = cssCode.indexOf('@media (prefers-reduced-motion: reduce)', dashAt);
+  assert.ok(reducedAt > dashAt, '.we-cp-dashboard 之后没有 prefers-reduced-motion 分支');
+  // 取该 media 块**之后**的一段（块尾由嵌套花括号决定，正则贪婪匹配不可靠）。
+  const reduced = cssCode.slice(reducedAt, reducedAt + 400);
+  assert.ok(/\.we-cp-dashboard \{[\s\S]{0,80}?transform: none;/.test(reduced),
+    'reduced-motion 下没有去掉位移/缩放（transform 应为 none）');
+  assert.ok(/transition: opacity 150ms ease;/.test(reduced),
+    'reduced-motion 下没有只留 150ms 淡入淡出');
+  // 退场类 is-leaving 必须有样式落点（否则注释里「两个类由样式层决定过渡」就是说谎；
+  // 评审 2.3 记了这条）。只许写不参与几何的声明：写 transform/opacity 会盖掉
+  // reduced-motion 分支的 `transform: none`（specificity 高于顺序）。
+  const leavingRule = (cssCode.match(/\.we-cp-dashboard\.is-leaving \{[\s\S]*?\n {2}\}/) || [''])[0];
+  assert.ok(/pointer-events: none;/.test(leavingRule),
+    '退场态 is-leaving 在样式里没有落点（类名只由 JS 加、CSS 无规则）');
+  assert.ok(!/transform\s*:/.test(leavingRule) && !/opacity\s*:/.test(leavingRule),
+    'is-leaving 规则里重复写了 transform / opacity（会盖掉 reduced-motion 分支）');
+
+  // ⑤ 负对照：把 beginClose 换回 setOpen(false)（退回硬切），判据必须判红。
+  const hardCut = popCode.replace(/const beginClose = \(\) => \{[\s\S]*?\n[ ]{2}\};/,
+    'const beginClose = () => { setOpen(false); };');
+  assert.notEqual(hardCut, popCode, '装置自检：负对照的变异必须真的落在源码上');
+  assert.equal(/const beginClose = \(\) => \{\s*\n\s*setOpen\(false\);\s*\n\s*setLeaving\(true\);/.test(hardCut), false,
+    'negative control：退回硬切后判据必须判红');
+  // 负对照②：去掉 transform-origin（面板从中心长出来，不再自 pill 展开）。
+  const noOrigin = popCode.replace(/transformOrigin: origin\.x \+ " " \+ origin\.y,/, '');
+  assert.notEqual(noOrigin, popCode, '装置自检：负对照②的变异必须真的落在源码上');
+  assert.equal(/transformOrigin: origin\.x \+ " " \+ origin\.y/.test(noOrigin), false,
+    'negative control②：去掉 transform-origin 后判据必须判红');
+  // 负对照③：过渡里混入 width（触发布局重排），判据必须判红。
+  const layoutAnim = dashRule.replace('transform 230ms cubic-bezier(0.32, 0.72, 0, 1),', 'transform 230ms cubic-bezier(0.32, 0.72, 0, 1), width 230ms ease,');
+  assert.notEqual(layoutAnim, dashRule, '装置自检：负对照③的变异必须真的落在源码上');
+  assert.ok(/(transition|animation)[^;]*\b(width|height|top|left|margin|padding)\b/.test(layoutAnim),
+    'negative control③：过渡里混入 width 时判据必须判红');
+
+  // ── ② 行为判据：迷你 React 跑**真组件源码** ────────────────────────────────
+  // 本文件顶部的 React 桩 `useState: (init) => [init, () => {}]` 不重渲染，只能验首帧；
+  // 而 M2/M3 都是**状态机**问题（点「完成」后是否留一拍退场、插入后下一帧才挂终态类）。
+  // 所以这里自带一个极简但真会重渲染的 hook 实现：useState / useRef / useEffect（依赖比较 +
+  // cleanup）+ 手动 flush，rAF / setTimeout / 事件监听全部可控。它跑的是 readFileSync 读到的
+  // **同一份源码**（with 作用域注入 React / DOM / 定时器），不是另抄一遍组件。
+  const makePopoverHarness = (srcText, opts = {}) => {
+    const hooks = [];
+    let hookPos = 0;
+    let dirty = false;
+    let pendingEffects = [];
+    let tree = null;
+    const timers = new Map();      // id -> { fn, ms }
+    let timerSeq = 0;
+    const rafs = new Map();        // id -> fn
+    let rafSeq = 0;
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const addL = (bag, type, fn) => { const s = bag.get(type) || new Set(); s.add(fn); bag.set(type, s); };
+    const rm = (bag, type, fn) => { const s = bag.get(type); if (s) s.delete(fn); };
+    const emit = (bag, type, ev) => { const s = bag.get(type); if (s) [...s].forEach((fn) => fn(ev)); };
+    const React = {
+      Fragment: 'Fragment',
+      createElement(type, props, ...children) {
+        if (typeof type === 'function') return type({ ...(props || {}), children });
+        return { type, props: props || {}, children };
+      },
+      useState(init) {
+        const i = hookPos++;
+        if (!(i in hooks)) hooks[i] = { value: typeof init === 'function' ? init() : init };
+        const slot = hooks[i];
+        return [slot.value, (updater) => {
+          const next = typeof updater === 'function' ? updater(slot.value) : updater;
+          if (!Object.is(next, slot.value)) { slot.value = next; dirty = true; }
+        }];
+      },
+      useRef(init) {
+        const i = hookPos++;
+        if (!(i in hooks)) hooks[i] = { ref: { current: init } };
+        return hooks[i].ref;
+      },
+      useEffect(fn, deps) {
+        const i = hookPos++;
+        const slot = hooks[i] || (hooks[i] = { deps: undefined, cleanup: undefined });
+        const prev = slot.deps;
+        const changed = !prev || !deps || deps.length !== prev.length
+          || deps.some((d, k) => !Object.is(d, prev[k]));
+        if (changed) pendingEffects.push({ i, fn, deps });
+      },
+    };
+    let mod = null;
+    const render = () => {
+      do {
+        dirty = false;
+        hookPos = 0;
+        pendingEffects = [];
+        tree = mod.WeColorPopoverPill({ value: '#4f8cff', label: '颜色', presets: ['#ffffff', '#000000'] });
+        // 先清后建（与 React 的 effect 顺序一致）。
+        for (const eff of pendingEffects) {
+          const slot = hooks[eff.i];
+          if (slot && typeof slot.cleanup === 'function') {
+            const cleanup = slot.cleanup;
+            slot.cleanup = undefined;
+            cleanup();
+          }
+        }
+        for (const eff of pendingEffects) {
+          const slot = hooks[eff.i] || (hooks[eff.i] = { deps: undefined, cleanup: undefined });
+          slot.deps = eff.deps;
+          const cleanup = eff.fn();
+          slot.cleanup = typeof cleanup === 'function' ? cleanup : undefined;
+        }
+      } while (dirty);
+      return tree;
+    };
+    const scope = new Proxy({
+      React,
+      document: {
+        addEventListener: (type, fn) => addL(docListeners, type, fn),
+        removeEventListener: (type, fn) => rm(docListeners, type, fn),
+        body: {},
+      },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: (type, fn) => addL(winListeners, type, fn),
+        removeEventListener: (type, fn) => rm(winListeners, type, fn),
+        dispatchEvent: (ev) => emit(winListeners, ev && ev.type, ev),
+      },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+      setTimeout: (fn, ms) => { const id = ++timerSeq; timers.set(id, { fn, ms }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      requestAnimationFrame: opts.noRaf ? undefined : (fn) => { const id = ++rafSeq; rafs.set(id, fn); return id; },
+      cancelAnimationFrame: (id) => { rafs.delete(id); },
+      weT: (s) => s,
+      performance: { now: () => 0 },
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    }, {
+      has: (target, key) => (key in target) || !(key in globalThis),
+      get: (target, key) => (key in target ? target[key] : () => undefined),
+      set: () => true,
+    });
+    mod = new Function('__scope',
+      'with (__scope) {\n' + stripExportBlocks(srcText) + '\nreturn { WeColorPopoverPill }; }')(scope);
+    const walk = (node, out = []) => {
+      if (!node || typeof node !== 'object') return out;
+      out.push(node);
+      const kids = Array.isArray(node.children) ? node.children : [];
+      for (const child of kids) walk(child, out);
+      return out;
+    };
+    const leaf = (re) => walk(tree).find((c) => c && c.props && re.test(String(c.props.className || '')));
+    const panel = () => leaf(/we-cp-dashboard/);
+    const trigger = () => leaf(/we-picker__swatch-custom/);
+    const doneBtn = () => leaf(/we-cp-foot-btn is-done/);
+    const flush = () => { if (dirty) render(); };
+    const mount = () => { render(); };
+    const openByTrigger = () => {
+      const btn = trigger();
+      if (!btn.props.ref.current) {
+        // pill 的假元素：只被 computePosition 读一次 rect。
+        btn.props.ref.current = {
+          getBoundingClientRect: () => ({ left: 100, right: 140, top: 100, bottom: 124, width: 40, height: 24 }),
+        };
+      }
+      btn.props.onClick();
+      flush();
+    };
+    const closeByEscape = () => { emit(docListeners, 'keydown', { key: 'Escape' }); flush(); };
+    const clickDone = () => { doneBtn().props.onClick(); flush(); };
+    const hasClass = (cls) => {
+      const p = panel();
+      return !!p && String(p.props.className || '').split(/\s+/).includes(cls);
+    };
+    const fireTransition = (propertyName) => {
+      const p = panel();
+      if (!p) throw new Error('面板已不在树上，无法投递 transitionend');
+      if (!p.props.ref.current) p.props.ref.current = {};
+      p.props.onTransitionEnd({ target: p.props.ref.current, propertyName });
+      flush();
+    };
+    const flushRaf = () => {
+      const q = [...rafs.values()];
+      rafs.clear();
+      q.forEach((fn) => fn());
+      flush();
+    };
+    const flushTimers = (onlyMs) => {
+      const q = [...timers.entries()].filter(([, t]) => onlyMs === undefined || t.ms === onlyMs);
+      q.forEach(([id, t]) => { timers.delete(id); t.fn(); });
+      flush();
+    };
+    const timerCount = (ms) => [...timers.values()].filter((t) => t.ms === ms).length;
+    return {
+      mount, flush, flushRaf, flushTimers, timerCount, openByTrigger, closeByEscape, clickDone,
+      fireTransition, panel, trigger, doneBtn, hasClass, rafs, timers,
+    };
+  };
+
+  // 正对照 + M2/M3 行为断言（跑真源码）。
+  const popH = makePopoverHarness(popSrc);
+  popH.mount();
+  assert.equal(popH.panel(), undefined, '前提自检：未打开时面板不挂载');
+  // M3：打开那一拍只能有起点态，下一帧才挂终态类。
+  popH.openByTrigger();
+  const panelAtMount = popH.panel();
+  assert.ok(panelAtMount, 'M3：打开后面板必须已插入（两段式第一段）');
+  assert.ok(!/is-open/.test(String(panelAtMount.props.className || '')),
+    'M3：面板插入时已带 is-open 终态类 —— 入场动画不会播（CSS Transition 不对初始样式起过渡）');
+  assert.equal(popH.rafs.size, 1, 'M3：插入后必须排队一拍 rAF 去挂终态类');
+  popH.flushRaf();
+  assert.ok(popH.hasClass('is-open'), 'M3：下一帧后必须挂上 is-open 终态类');
+  // M2：点「完成」必须走退场，而不是硬切卸载。
+  popH.clickDone();
+  assert.ok(popH.panel(), 'M2：点「完成」后面板必须留在 DOM 上播退场（旧写法会立即卸载）');
+  assert.ok(popH.hasClass('is-leaving'), 'M2：点「完成」后必须置 is-leaving 退场态');
+  assert.ok(!popH.hasClass('is-open'), 'M2：退场时必须移除 is-open（回到起点态）');
+  // 子元素冒泡的 transitionend（target 不是面板）不得收口退场。
+  const panelLeaving = popH.panel();
+  panelLeaving.props.ref.current = panelLeaving.props.ref.current || {};
+  panelLeaving.props.onTransitionEnd({ target: {}, propertyName: 'transform' });
+  popH.flush();
+  assert.ok(popH.panel(), '子元素冒泡的 transitionend 不得提前收口退场');
+  // opacity 的 160ms 过渡先到：不得卸载（230ms 的缩放退场会被拦腰截断）。
+  popH.fireTransition('opacity');
+  assert.ok(popH.panel(), 'opacity 的 transitionend 不得提前收口退场（230ms 缩放会被截断）');
+  popH.fireTransition('transform');
+  assert.equal(popH.panel(), undefined, '退场结束（transform transitionend）后面板必须卸载');
+  assert.equal(popH.timers.size, 0, 'transitionend 收口后必须清掉兜底定时器');
+  // 关闭打断：在途入场 rAF 必须被取消，不能「关了又冒出来」。
+  popH.openByTrigger();
+  assert.equal(popH.rafs.size, 1, '前提自检：重开后又排队一拍 rAF');
+  popH.closeByEscape();
+  assert.equal(popH.rafs.size, 0, '关闭时必须取消在途的入场 rAF（否则 is-open 会后补到退场面板上）');
+  popH.flushRaf();
+  assert.ok(!popH.hasClass('is-open'), '关闭后不得冒出 is-open');
+  popH.flushTimers();
+  assert.equal(popH.panel(), undefined, '没有 transitionend 时兜底定时器必须卸载面板');
+  // 快速关-开打断：不能卡死在半路。
+  popH.openByTrigger();
+  popH.flushRaf();
+  popH.openByTrigger();   // 关闭
+  popH.openByTrigger();   // 立即重开
+  popH.flushRaf();
+  assert.ok(popH.panel() && popH.hasClass('is-open'), '快速关-开打断后必须回到展开态（不卡死）');
+  // 重复点「完成」：不重复计时、不卡死，仍能正常收口。
+  popH.clickDone();
+  popH.clickDone();
+  assert.ok(popH.panel() && popH.hasClass('is-leaving'), '重复点「完成」不得把退场状态卡坏');
+  popH.fireTransition('transform');
+  assert.equal(popH.panel(), undefined, '重复点「完成」后仍能正常收口卸载');
+
+  // 无 rAF 环境：入场用 setTimeout(…,0) 兜底；关闭时在途定时器必须清掉。
+  const noRafH = makePopoverHarness(popSrc, { noRaf: true });
+  noRafH.mount();
+  noRafH.openByTrigger();
+  assert.ok(noRafH.panel() && !noRafH.hasClass('is-open'), '无 rAF 环境：插入时同样只有起点态');
+  assert.equal(noRafH.timerCount(0), 1, '无 rAF 环境：应排队一拍 setTimeout(…,0) 去挂终态类');
+  noRafH.flushTimers(0);
+  assert.ok(noRafH.hasClass('is-open'), '无 rAF 环境：下一拍后必须挂上 is-open');
+  noRafH.openByTrigger();   // 关闭
+  noRafH.openByTrigger();   // 重开（入场定时器在途）
+  assert.equal(noRafH.timerCount(0), 1, '前提自检：重开后入场定时器已排队');
+  noRafH.closeByEscape();
+  assert.equal(noRafH.timerCount(0), 0, '关闭必须清掉在途的入场定时器（无 rAF 环境）');
+
+  // ── 负对照：行为判据必须能抓住 M2/M3 的回归 ────────────────────────────────
+  const judgeDoneExit = (srcText) => {
+    try {
+      const hh = makePopoverHarness(srcText);
+      hh.mount();
+      hh.openByTrigger();
+      hh.flushRaf();
+      assert.ok(hh.hasClass('is-open'), '前提：面板已展开');
+      hh.clickDone();
+      assert.ok(hh.panel(), '点「完成」后面板必须留在 DOM 上播退场');
+      assert.ok(hh.hasClass('is-leaving'), '点「完成」后必须置 is-leaving');
+      hh.fireTransition('opacity');
+      assert.ok(hh.panel(), 'opacity transitionend 不得提前收口');
+      return true;
+    } catch { return false; }
+  };
+  const judgeEntrance = (srcText) => {
+    try {
+      const hh = makePopoverHarness(srcText);
+      hh.mount();
+      // 第一段：还没到下一拍就关闭 ⇒ 在途 rAF 必须被取消（否则退场面板会被补上终态类）。
+      hh.openByTrigger();
+      assert.ok(hh.panel(), '前提：面板已插入');
+      assert.ok(!hh.hasClass('is-open'), '插入时不得带 is-open 终态类');
+      assert.equal(hh.rafs.size, 1, '插入后应排队一拍 rAF');
+      hh.openByTrigger();   // 立即关闭
+      assert.equal(hh.rafs.size, 0, '关闭后不得留下在途 rAF（会「关了又冒出来」）');
+      hh.flushRaf();
+      hh.flush();
+      assert.ok(!hh.hasClass('is-open'), '关闭后不得冒出 is-open');
+      // 第二段：正常走完两段式。
+      hh.openByTrigger();
+      assert.equal(hh.rafs.size, 1, '重开后应排队一拍 rAF');
+      hh.flushRaf();
+      assert.ok(hh.hasClass('is-open'), '下一帧后应挂 is-open');
+      // 无 rAF 兜底：开场排队 setTimeout(…,0)，关闭时在途定时器必须清掉。
+      const nn = makePopoverHarness(srcText, { noRaf: true });
+      nn.mount();
+      nn.openByTrigger();
+      assert.ok(!nn.hasClass('is-open'), '无 rAF：插入时不得带 is-open');
+      assert.equal(nn.timerCount(0), 1, '无 rAF：应排队 setTimeout(…,0)');
+      nn.closeByEscape();
+      assert.equal(nn.timerCount(0), 0, '关闭必须清掉在途的入场定时器');
+      // 无 rAF：正常走完，确认兜底真的会挂终态类。
+      nn.openByTrigger();
+      assert.equal(nn.timerCount(0), 1, '无 rAF：重开应重新排队');
+      nn.flushTimers(0);
+      assert.ok(nn.hasClass('is-open'), '无 rAF：下一拍后应挂 is-open');
+      return true;
+    } catch { return false; }
+  };
+  assert.ok(judgeDoneExit(popSrc), '正对照：真源码必须通过「完成走退场」行为判据');
+  assert.ok(judgeEntrance(popSrc), '正对照：真源码必须通过入场两段式行为判据');
+  const hardCutDone = popSrc.replace('onClick: beginClose,', 'onClick: () => setOpen(false),');
+  assert.notEqual(hardCutDone, popSrc, '装置自检：负对照①的变异必须真的落在源码上');
+  assert.equal(judgeDoneExit(hardCutDone), false,
+    'negative control①：「完成」绕过 beginClose（硬切卸载）时行为判据必须判红');
+  const instantOpen = popSrc.replace(
+    '(open && !leaving && entered ? " is-open" : "")',
+    '(open && !leaving ? " is-open" : "")'
+  );
+  assert.notEqual(instantOpen, popSrc, '装置自检：负对照②的变异必须真的落在源码上');
+  assert.equal(judgeEntrance(instantOpen), false,
+    'negative control②：插入即终态（入场不播）时行为判据必须判红');
+  const noCancelRaf = popSrc.replace(
+    'if (enterRafRef.current && typeof cancelAnimationFrame === "function") cancelAnimationFrame(enterRafRef.current);',
+    ''
+  );
+  assert.notEqual(noCancelRaf, popSrc, '装置自检：负对照③的变异必须真的落在源码上');
+  assert.equal(judgeEntrance(noCancelRaf), false,
+    'negative control③：关闭不取消在途 rAF 时行为判据必须判红（「关了又冒出来」）');
+  const noPropFilter = popSrc.replace('e.propertyName === "transform" && ', '');
+  assert.notEqual(noPropFilter, popSrc, '装置自检：负对照④的变异必须真的落在源码上');
+  assert.equal(judgeDoneExit(noPropFilter), false,
+    'negative control④：不辨 transition 属性时行为判据必须判红（opacity 先到会截断退场）');
+
+  console.log('调色板 Dashboard 自 pill 展开（原点翻面 / 「完成」走退场 / 入场两段式 / reduced-motion / 关闭清在途定时器）: ok');
+}
+
+// ── 页签指示胶囊：移动中拉伸、到位收拢（模式 g：拖动与吸附）────────────────────
+// 改造前：胶囊只做平移（translateX），形状全程不变 —— 像一块滑块被推过去。
+// 改造后：平移仍由父元素管（合成器属性），形变由子元素 .we-tabs__pill-fill 承担，
+// 换页签时 React key 变化 ⇒ 子节点重建 ⇒ 形变动画重播。
+//
+// ⚠️ 为什么形变原点居中、不按移动方向分左右：指示器往哪边走都是"整体鼓一下再收拢"
+//    （液态指示器的标准形态）。按方向分左右需要在渲染函数里引入组件级 ref 记上一帧
+//    索引 —— 而 QuickPanel 的子渲染器必须是纯派生 + 装配（见上面那条结构性判据），
+//    verify-scene-live 还会用真渲染器在隔离环境里跑，那里的组件级 ref 不存在。
+{
+  const pickerSrc = readFileSync(new URL('../src/client/picker-component.js', import.meta.url), 'utf8');
+  const qpSrc = readFileSync(new URL('../src/ui/quick-panel.js', import.meta.url), 'utf8');
+  const setCss = readFileSync(new URL('../src/styles/settings.js', import.meta.url), 'utf8');
+  const pmxCss = readFileSync(new URL('../src/styles/prismux.js', import.meta.url), 'utf8');
+  const pickerCode = stripComments(pickerSrc);
+  const qpCode = stripComments(qpSrc);
+  const setCode = stripComments(setCss);
+  const pmxCode = stripComments(pmxCss);
+
+  // ① 三处渲染点都要带子元素，且 key 跟着索引变（否则动画不重播）。
+  for (const [label, code] of [['picker-component', pickerCode], ['quick-panel', qpCode]]) {
+    assert.ok(/className: "we-tabs__pill-fill"/.test(code),
+      label + '：指示胶囊没有形变子元素');
+    assert.ok(/key: tabIdx,[\s\S]{0,80}?className: "we-tabs__pill-fill"/.test(code),
+      label + '：形变子元素没有用 key 绑定索引（换页签时动画不会重播）');
+  }
+  // 视图切换那一处用的是 0/1 布尔索引，单独核。
+  assert.ok(/key: view === "cards" \? 1 : 0,[\s\S]{0,80}?className: "we-tabs__pill-fill"/.test(qpCode),
+    'quick-panel：视图切换的胶囊没有用 key 绑定索引');
+  // 三处渲染点一个都不能漏（picker 1 处 + quick-panel 2 处）。
+  const fillCount = (pickerCode.match(/className: "we-tabs__pill-fill"/g) || []).length
+    + (qpCode.match(/className: "we-tabs__pill-fill"/g) || []).length;
+  assert.equal(fillCount, 3, '形变子元素应恰有 3 处（picker 1 + quick-panel 2），实际 ' + fillCount);
+
+  // ② 父元素只管平移：底色 / 描边 / 阴影必须搬到子元素上（否则形变拉不动底色）。
+  const pillRule = (setCode.match(/\.we-tabs__pill \{[\s\S]*?\n {2}\}/) || [''])[0];
+  assert.ok(pillRule && !/background:/.test(pillRule) && !/box-shadow:/.test(pillRule),
+    '父元素上仍有底色 / 阴影 —— 形变拉不动它们（应搬到 .we-tabs__pill-fill）');
+  assert.ok(/transition: transform 280ms/.test(pillRule),
+    '父元素平移不是 280ms（与形变时长不一致 ⇒ 两段动画不同步）');
+  const fillRule = (setCode.match(/\.we-tabs__pill-fill \{[\s\S]*?\n {2}\}/) || [''])[0];
+  assert.ok(/background:/.test(fillRule) && /box-shadow:/.test(fillRule),
+    '形变子元素没有承接底色 / 阴影');
+  assert.ok(/animation: we-pill-morph 280ms/.test(fillRule),
+    '形变子元素没有挂 we-pill-morph 动画');
+
+  // ③ 关键帧首末帧必须重合（静止时胶囊形状不变，否则切换前后会有跳变）。
+  const kf = (setCode.match(/@keyframes we-pill-morph \{[\s\S]*?\n {2}\}/) || [''])[0];
+  assert.ok(kf, '缺 we-pill-morph 关键帧');
+  const firstFrame = (kf.match(/0%\s*\{([^}]*)\}/) || ['', ''])[1];
+  const lastFrame = (kf.match(/100%\s*\{([^}]*)\}/) || ['', ''])[1];
+  assert.ok(/scale\(1, 1\)/.test(firstFrame) && /scale\(1, 1\)/.test(lastFrame),
+    '关键帧首末帧不是 scale(1,1) —— 切换前后静止时形状会跳变');
+  assert.ok(/scale\(1\.14, 0\.86\)/.test(kf), '中段没有"横向拉长、纵向压扁"的形变');
+
+  // ④ 主题覆盖那条也要跟着搬（否则玻璃主题下底色还挂在父元素上、形变拉不动）。
+  assert.ok(/\.we-qp \.we-tabs__pill-fill,[\s\S]{0,40}?\.we-picker \.we-tabs__pill-fill \{/.test(pmxCode),
+    'prismux 的主题覆盖没有跟着搬到 .we-tabs__pill-fill');
+
+  // ⑤ 减弱动态效果：指示器直接到位，去掉平移与形变。
+  const reducedAt = setCode.indexOf('@media (prefers-reduced-motion: reduce)');
+  assert.ok(reducedAt > 0, 'settings.js 缺 prefers-reduced-motion 分支');
+  const reduced = setCode.slice(reducedAt, reducedAt + 400);
+  assert.ok(/\.we-tabs__pill \{ transition: none; \}/.test(reduced)
+    && /\.we-tabs__pill-fill \{ animation: none; \}/.test(reduced),
+    'reduced-motion 下没有同时关掉平移与形变');
+
+  // ⑥ 负对照：去掉 key（动画不重播）⇒ 判据必须判红。
+  const noKey = pickerCode.replace(/key: tabIdx,[\s\S]{0,80}?className: "we-tabs__pill-fill"/,
+    'className: "we-tabs__pill-fill"');
+  assert.notEqual(noKey, pickerCode, '装置自检：负对照①的变异必须真的落在源码上');
+  assert.equal(/key: tabIdx,[\s\S]{0,80}?className: "we-tabs__pill-fill"/.test(noKey), false,
+    'negative control①：去掉 key 后判据必须判红');
+  // 负对照②：把底色搬回父元素（形变拉不动）⇒ 判据必须判红。
+  const bgOnParent = pillRule.replace('will-change: transform;', 'will-change: transform;\n    background: red;');
+  assert.notEqual(bgOnParent, pillRule, '装置自检：负对照②的变异必须真的落在源码上');
+  assert.ok(/background:/.test(bgOnParent),
+    'negative control②：底色搬回父元素时判据必须判红');
+  // 负对照③：关键帧首末帧不重合 ⇒ 判据必须判红。
+  const badKf = kf.replace('100% { transform: scale(1, 1); }', '100% { transform: scale(1.2, 1); }');
+  assert.notEqual(badKf, kf, '装置自检：负对照③的变异必须真的落在源码上');
+  assert.equal(/scale\(1, 1\)/.test((badKf.match(/100%\s*\{([^}]*)\}/) || ['', ''])[1]), false,
+    'negative control③：末帧不回到 scale(1,1) 时判据必须判红');
+
+  console.log('页签指示胶囊：移动中拉伸 / 到位收拢（3 处渲染点 / 关键帧首末帧重合 / reduced-motion）: ok');
+}
+
+// ── #478 回归：新会话空态（无对话流）下 Beta 内圆角玻璃挖孔仍须命中主画窗 ──────
+{
+  const cutoutSrc = readFileSync(new URL('../src/ui/shell-cutout.js', import.meta.url), 'utf8');
+  const makeNode = (opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const node = {
+      nodeType: 1,
+      parentElement: null,
+      children: [],
+      _display: opts.display || 'flex',
+      _rect: opts.rect || { left: 260, top: 40, width: 960, height: 760 },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect() { return this._rect; },
+      appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
+      matchesSingle(sel) {
+        const m = sel.trim().match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        if (!m) return false;
+        const val = attrs.get(m[1]);
+        return m[2] === undefined ? attrs.has(m[1]) : val === m[2];
+      },
+      querySelector(selector) {
+        const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
+        const queue = [...this.children];
+        while (queue.length) {
+          const cur = queue.shift();
+          if (parts.some((p) => cur.matchesSingle(p))) return cur;
+          queue.push(...cur.children);
+        }
+        return null;
+      },
+    };
+    return node;
+  };
+
+  const loadCutout = (getComputedStyleFn) => {
+    const scope = new Proxy({
+      getComputedStyle: getComputedStyleFn,
+    }, {
+      has: (t, k) => (k in t) || !(k in globalThis),
+      get: (t, k) => (k in t ? t[k] : () => undefined),
+      set: () => true,
+    });
+    return new Function('__scope',
+      'with (__scope) { ' + stripExportBlocks(cutoutSrc) + '\nreturn { findWeStageFrameElement }; }')(scope);
+  };
+
+  const { findWeStageFrameElement } = loadCutout((el) => ({ display: el._display, visibility: 'visible' }));
+
+  const buildShell = (buildStage) => {
+    const body = makeNode({ rect: { left: 0, top: 0, width: 1280, height: 800 } });
+    const frameRoot = makeNode({ attrs: { 'data-we-titlebar-anchor': '1' }, rect: { left: 0, top: 0, width: 1280, height: 800 } });
+    const appRow = makeNode({ rect: { left: 0, top: 40, width: 1280, height: 760 } });
+    const sidebar = makeNode({ attrs: { 'data-slot': 'sidebar' }, rect: { left: 0, top: 40, width: 260, height: 760 } });
+    const stageCol = makeNode({ rect: { left: 260, top: 40, width: 1020, height: 760 } });
+    buildStage(stageCol);
+    appRow.appendChild(sidebar);
+    appRow.appendChild(stageCol);
+    frameRoot.appendChild(appRow);
+    body.appendChild(frameRoot);
+    return {
+      body,
+      documentElement: body,
+      stageCol,
+      querySelector: (sel) => body.querySelector(sel),
+    };
+  };
+
+  // 场景 1：新会话空态，[data-slot="main.conversation"] 为 display: contents，内部仅有 [data-composer-seat]
+  const emptyDoc = buildShell((stageCol) => {
+    const mainConv = makeNode({
+      attrs: { 'data-slot': 'main.conversation' },
+      display: 'contents',
+      rect: { left: 0, top: 0, width: 0, height: 0 },
+    });
+    const composer = makeNode({
+      attrs: { 'data-composer-seat': '1' },
+      rect: { left: 360, top: 420, width: 720, height: 120 },
+    });
+    mainConv.appendChild(composer);
+    stageCol.appendChild(mainConv);
+  });
+  assert.equal(findWeStageFrameElement(emptyDoc), emptyDoc.stageCol,
+    '#478：新会话空态（main.conversation 为 display: contents 且无对话流）仍须精准回溯到主画窗列');
+
+  // 场景 2：仅有 [data-composer-seat]（无 main.conversation 包裹）也能回溯到主画窗列
+  const composerOnlyDoc = buildShell((stageCol) => {
+    const composer = makeNode({
+      attrs: { 'data-composer-seat': '1' },
+      rect: { left: 360, top: 420, width: 720, height: 120 },
+    });
+    stageCol.appendChild(composer);
+  });
+  assert.equal(findWeStageFrameElement(composerOnlyDoc), composerOnlyDoc.stageCol,
+    '#478：仅存在 [data-composer-seat] 时仍须命中主画窗列且不吞并左侧栏');
+
+  // 场景 3：活跃对话态（[data-chat-flow]）保持原有命中结果
+  const activeDoc = buildShell((stageCol) => {
+    const chatFlow = makeNode({
+      attrs: { 'data-chat-flow': '1' },
+      rect: { left: 260, top: 40, width: 1020, height: 640 },
+    });
+    stageCol.appendChild(chatFlow);
+  });
+  assert.equal(findWeStageFrameElement(activeDoc), activeDoc.stageCol,
+    '#478：活跃对话态（[data-chat-flow]）回溯行为零回归');
+}
+
+// ── 对话区底部截断：壁纸透底时把消息流底沿精确裁切到输入框（[data-composer-seat]）之上 ──
+{
+  const cutoutSrc = readFileSync(new URL('../src/ui/shell-cutout.js', import.meta.url), 'utf8');
+  const underlaySrc = readFileSync(new URL('../src/live-layer/underlay.js', import.meta.url), 'utf8');
+  const effectsSrc = readFileSync(new URL('../src/effects.js', import.meta.url), 'utf8');
+  assert.ok(underlaySrc.includes('syncWeConversationCutoffRuntime(Boolean(active))'),
+    'setWallpaperActive 必须同步启停对话区底部截断运行时');
+  assert.ok(effectsSrc.includes('disposeWeConversationCutoffRuntime()'),
+    'clearEffects 必须卸载对话区底部截断运行时');
+
+  const makeCutoffNode = (opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const props = new Map();
+    const prio = new Map();
+    const node = {
+      nodeType: 1,
+      parentElement: null,
+      children: [],
+      isConnected: true,
+      _display: opts.display || 'flex',
+      _rect: opts.rect || { left: 0, top: 0, width: 800, height: 600, bottom: 600 },
+      style: {
+        getPropertyValue(k) { return props.get(k) || ''; },
+        getPropertyPriority(k) { return prio.get(k) || ''; },
+        setProperty(k, v, p = '') { props.set(k, String(v)); prio.set(k, p || ''); },
+        removeProperty(k) { props.delete(k); prio.delete(k); },
+      },
+      hasAttribute(k) { return attrs.has(k); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect() {
+        const r = this._rect;
+        return {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          bottom: r.bottom !== undefined ? r.bottom : (r.top + r.height),
+        };
+      },
+      appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
+      contains(target) {
+        if (target === this) return true;
+        return this.children.some((c) => c.contains(target));
+      },
+      matchesSingle(sel) {
+        const m = sel.trim().match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+        if (!m) return false;
+        const val = attrs.get(m[1]);
+        return m[2] === undefined ? attrs.has(m[1]) : val === m[2];
+      },
+      closest(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (parts.some((p) => cur.matchesSingle(p))) return cur;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        const all = this.querySelectorAll(sel);
+        return all.length ? all[0] : null;
+      },
+      querySelectorAll(sel) {
+        const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+        const out = [];
+        const walk = (root) => {
+          for (const c of root.children) {
+            if (parts.some((p) => c.matchesSingle(p))) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  };
+
+  const listeners = new Map();
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (listeners.has(type)) listeners.get(type).delete(fn);
+    },
+    requestAnimationFrame(cb) { cb(0); return 1; },
+    cancelAnimationFrame() {},
+  };
+
+  let rectReads = 0;
+  let styleReads = 0;
+  let resizeCbs = [];
+  let mutationCbs = [];
+  class FakeResizeObserver {
+    constructor(cb) { this.cb = cb; resizeCbs.push(cb); }
+    observe() {}
+    unobserve() {}
+    disconnect() { resizeCbs = resizeCbs.filter((fn) => fn !== this.cb); }
+  }
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; mutationCbs.push(cb); }
+    observe() {}
+    disconnect() { mutationCbs = mutationCbs.filter((fn) => fn !== this.cb); }
+  }
+
+  const loadCutoff = (docRef) => {
+    const scope = new Proxy({
+      document: docRef,
+      getComputedStyle: (el) => {
+        styleReads += 1;
+        return { display: el._display, visibility: 'visible' };
+      },
+      window: fakeWin,
+      ResizeObserver: FakeResizeObserver,
+      MutationObserver: FakeMutationObserver,
+    }, {
+      has: (t, k) => (k in t) || !(k in globalThis),
+      get: (t, k) => (k in t ? t[k] : () => undefined),
+      set: () => true,
+    });
+    return new Function('__scope',
+      'with (__scope) { ' + stripExportBlocks(cutoutSrc)
+      + '\nreturn { computeWeConversationBottomCutPx, findWeConversationCutoffTargets, installWeConversationCutoff, syncWeConversationCutoffRuntime, disposeWeConversationCutoffRuntime }; }')(scope);
+  };
+
+  const body = makeCutoffNode({ attrs: { 'data-we-wallpaper': 'on' }, rect: { left: 0, top: 0, width: 1280, height: 800 } });
+  const content = makeCutoffNode({ attrs: { 'data-conversation-content': '', 'data-content-phase': 'active' }, rect: { left: 260, top: 76, width: 1020, height: 724 } });
+  const scroller = makeCutoffNode({ attrs: { 'data-conversation-scroll': '' }, rect: { left: 260, top: 76, width: 1020, height: 724 } });
+  const overscroll = makeCutoffNode({ attrs: { 'data-conversation-overscroll': 'none' }, rect: { left: 260, top: -400, width: 1020, height: 1400, bottom: 1000 } });
+  const flow = makeCutoffNode({ attrs: { 'data-chat-flow': '' }, rect: { left: 320, top: -400, width: 880, height: 1400, bottom: 1000 } });
+  const seat = makeCutoffNode({ attrs: { 'data-composer-seat': '' }, rect: { left: 260, top: 670, width: 1020, height: 130 } });
+  overscroll.appendChild(flow);
+  scroller.appendChild(overscroll);
+  scroller.appendChild(seat);
+  content.appendChild(scroller);
+  body.appendChild(content);
+
+  const countRect = (node) => {
+    const orig = node.getBoundingClientRect.bind(node);
+    node.getBoundingClientRect = () => { rectReads += 1; return orig(); };
+  };
+  [scroller, overscroll, flow, seat].forEach(countRect);
+
+  const fakeDoc = {
+    body,
+    documentElement: body,
+    defaultView: fakeWin,
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    querySelector: (s) => body.querySelector(s),
+  };
+
+  const {
+    computeWeConversationBottomCutPx,
+    findWeConversationCutoffTargets,
+    installWeConversationCutoff,
+    syncWeConversationCutoffRuntime,
+    disposeWeConversationCutoffRuntime,
+  } = loadCutoff(fakeDoc);
+
+  assert.equal(computeWeConversationBottomCutPx(
+    { top: 76, height: 724 },
+    { bottom: 670, height: 594 },
+    { top: 670, height: 130 },
+  ), 0, '未超出输入座位顶沿时裁切量必须为 0');
+  assert.equal(computeWeConversationBottomCutPx(
+    { top: 76, height: 724 },
+    { bottom: 920, height: 1600 },
+    { top: 670.4, height: 130 },
+  ), 250, '超出输入座位顶沿时必须按 Math.floor(seatTop) 向上取整计算裁切像素');
+  assert.equal(computeWeConversationBottomCutPx(
+    { top: 76, height: 724 },
+    { bottom: 920, height: 1600 },
+    { top: 90, height: 130 },
+  ), 0, '过窄视口或未就位座位（seatTop <= scrollerTop + 40）不得误裁');
+
+  assert.equal(findWeConversationCutoffTargets(fakeDoc).length, 1, 'active 态必须定位到消息流裁切目标');
+  content.setAttribute('data-content-phase', 'hero');
+  assert.equal(findWeConversationCutoffTargets(fakeDoc).length, 0, 'hero 空态不得参与底部截断');
+  content.setAttribute('data-content-phase', 'active');
+
+  // 对话内容容器在 scroller 内侧且处于 hero 态时也必须跳过
+  const nestedDocBody = makeCutoffNode({ attrs: { 'data-we-wallpaper': 'on' } });
+  const nestedScroller = makeCutoffNode({ attrs: { 'data-conversation-scroll': '' } });
+  const nestedContent = makeCutoffNode({ attrs: { 'data-conversation-content': '', 'data-content-phase': 'hero' } });
+  const nestedFlow = makeCutoffNode({ attrs: { 'data-chat-flow': '' } });
+  const nestedSeat = makeCutoffNode({ attrs: { 'data-composer-seat': '' } });
+  nestedContent.appendChild(nestedFlow);
+  nestedScroller.appendChild(nestedContent);
+  nestedScroller.appendChild(nestedSeat);
+  nestedDocBody.appendChild(nestedScroller);
+  assert.equal(findWeConversationCutoffTargets({
+    body: nestedDocBody,
+    documentElement: nestedDocBody,
+    querySelectorAll: (s) => nestedDocBody.querySelectorAll(s),
+    querySelector: (s) => nestedDocBody.querySelector(s),
+  }).length, 0, '[data-conversation-content] 作为 scroller 子孙处于 hero 态时也必须跳过');
+
+  // 0.2.2 宿主无 [data-conversation-overscroll] 时回退到 flow.parentElement，且禁止目标包含座位
+  const legacyBody = makeCutoffNode({ attrs: { 'data-we-wallpaper': 'on' } });
+  const legacyScroller = makeCutoffNode({ attrs: { 'data-conversation-scroll': '' }, rect: { left: 0, top: 76, width: 1020, height: 724 } });
+  const legacyScrollWrap = makeCutoffNode({ rect: { left: 0, top: -200, width: 1020, height: 1100, bottom: 900 } });
+  const legacyFlow = makeCutoffNode({ attrs: { 'data-chat-flow': '' }, rect: { left: 0, top: -200, width: 880, height: 1100, bottom: 900 } });
+  const legacySeat = makeCutoffNode({ attrs: { 'data-composer-seat': '' }, rect: { left: 0, top: 670, width: 1020, height: 130 } });
+  legacyScrollWrap.appendChild(legacyFlow);
+  legacyScroller.appendChild(legacyScrollWrap);
+  legacyScroller.appendChild(legacySeat);
+  legacyBody.appendChild(legacyScroller);
+  const legacyTargets = findWeConversationCutoffTargets({
+    body: legacyBody,
+    documentElement: legacyBody,
+    querySelectorAll: (s) => legacyBody.querySelectorAll(s),
+    querySelector: (s) => legacyBody.querySelector(s),
+  });
+  assert.equal(legacyTargets.length, 1);
+  assert.equal(legacyTargets[0].targetEl, legacyScrollWrap, '0.2.2 无 data-conversation-overscroll 时必须回退到 flow.parentElement');
+
+  // 双向包含守卫：若 seat 意外落在 flow 内部，绝不允许把包含座位的元素当裁切目标
+  legacyFlow.appendChild(legacySeat);
+  assert.equal(findWeConversationCutoffTargets({
+    body: legacyBody,
+    documentElement: legacyBody,
+    querySelectorAll: (s) => legacyBody.querySelectorAll(s),
+    querySelector: (s) => legacyBody.querySelector(s),
+  }).length, 0, '目标与座位存在包含关系时必须跳过，防止把输入框一起裁掉');
+
+  const handle = installWeConversationCutoff(fakeDoc);
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), 'inset(-9999px -9999px 330px -9999px)',
+    '挂载后必须将消息流底部精确裁切到 [data-composer-seat] 顶沿');
+
+  // 内层滚动容器 + ResizeObserver + MutationObserver 覆盖
+  overscroll._rect = { left: 260, top: -730, width: 1020, height: 1400, bottom: 670 };
+  for (const fn of listeners.get('scroll') || []) fn({ target: overscroll });
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), '',
+    '内层容器滚到底部不再超出输入框顶沿时必须自动移除 clip-path');
+
+  overscroll._rect = { left: 260, top: -500, width: 1020, height: 1400, bottom: 900 };
+  for (const fn of resizeCbs) fn([]);
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), 'inset(-9999px -9999px 230px -9999px)',
+    'ResizeObserver 回调必须重新计算底部裁切');
+
+  // 忽略 [data-chat-flow] 内部高频文本变异，避免流式输出时多余重排
+  const readsBeforeFlowMut = rectReads;
+  for (const fn of mutationCbs) fn([{ target: flow }]);
+  assert.equal(rectReads, readsBeforeFlowMut, '流式消息内部 DOM 变更不得触发重排');
+
+  // 向上回滚：重新生效；摘掉 data-we-wallpaper 后自动恢复
+  overscroll._rect = { left: 260, top: -500, width: 1020, height: 1400, bottom: 900 };
+  for (const fn of listeners.get('scroll') || []) fn({ target: scroller });
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), 'inset(-9999px -9999px 230px -9999px)');
+  body.removeAttribute('data-we-wallpaper');
+  handle.syncNow();
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), '',
+    '壁纸门摘除后必须自动清除 clip-path');
+
+  // 负对照：若外部改写了 clip-path，dispose 不得覆盖外部值
+  body.setAttribute('data-we-wallpaper', 'on');
+  handle.syncNow();
+  overscroll.style.setProperty('clip-path', 'inset(0px 0px 10px 0px)');
+  handle.dispose();
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), 'inset(0px 0px 10px 0px)',
+    '负对照：外部改写 clip-path 时 dispose 不得误删外部样式');
+
+  // 连续 emit 防重排：已挂载时重复调用 syncWeConversationCutoffRuntime(true) 必须 0 次布局读取
+  overscroll.style.removeProperty('clip-path');
+  overscroll._rect = { left: 260, top: -500, width: 1020, height: 1400, bottom: 900 };
+  syncWeConversationCutoffRuntime(true);
+  const readsAfterInstall = rectReads;
+  const stylesAfterInstall = styleReads;
+  for (let i = 0; i < 30; i++) syncWeConversationCutoffRuntime(true);
+  assert.equal(rectReads, readsAfterInstall, 'P1：连续 30 次 syncWeConversationCutoffRuntime(true) 不得触发同步 getBoundingClientRect');
+  assert.equal(styleReads, stylesAfterInstall, 'P1：连续 30 次 syncWeConversationCutoffRuntime(true) 不得触发同步 getComputedStyle');
+  disposeWeConversationCutoffRuntime();
+  assert.equal(overscroll.style.getPropertyValue('clip-path'), '', 'runtime 卸载必须清掉裁切样式');
+
+  // overlay 视图分支（Trajectory 等）
+  const overlayBody = makeCutoffNode({ attrs: { 'data-we-wallpaper': 'on' } });
+  const overlayScroller = makeCutoffNode({ attrs: { 'data-conversation-scroll': '' }, rect: { left: 0, top: 76, width: 1020, height: 724 } });
+  const overlayView = makeCutoffNode({ attrs: { 'data-conversation-composer-overlay': '' }, rect: { left: 0, top: 76, width: 1020, height: 724, bottom: 800 } });
+  const overlaySeat = makeCutoffNode({ attrs: { 'data-composer-seat': '' }, rect: { left: 0, top: 670, width: 1020, height: 130 } });
+  overlayScroller.appendChild(overlayView);
+  overlayScroller.appendChild(overlaySeat);
+  overlayBody.appendChild(overlayScroller);
+  const overlayHandle = installWeConversationCutoff({
+    body: overlayBody,
+    documentElement: overlayBody,
+    defaultView: fakeWin,
+    querySelectorAll: (s) => overlayBody.querySelectorAll(s),
+    querySelector: (s) => overlayBody.querySelector(s),
+  });
+  assert.equal(overlayView.style.getPropertyValue('clip-path'), 'inset(-9999px -9999px 130px -9999px)',
+    'overlay 视图同样必须在输入框顶沿截断');
+  overlayHandle.dispose();
+  console.log('对话区底部截断（输入框之上）契约与生命周期: ok');
+}
+
+// ── #491：非纯基底锁定「玻璃底色」行（只锁控件、不改已存参数；切回纯净即恢复）──────
+{
+  const appSrc = readFileSync(new URL('../src/panel-tabs/appearance.js', import.meta.url), 'utf8');
+  assert.ok(appSrc.includes('const glassColorLocked = betaOn && baseId !== "pure";'),
+    '#491：锁定判据必须同时要求 Beta 开启与非纯基底');
+  assert.ok(appSrc.includes('"aria-disabled": glassColorLocked ? "true" : undefined'),
+    '#491：锁定行必须暴露 aria-disabled');
+  assert.ok(appSrc.includes('disabled: glassColorLocked,'),
+    '#491：锁定态控件必须 disabled');
+  assert.equal((appSrc.match(/!glassColorLocked && onGlassColor\(/g) || []).length, 4,
+    '#491：两个取色 pill 的 onPick/onReset 共 4 处都必须在锁定态短路（不改已存参数）');
+  assert.ok(appSrc.includes('已由主题基底接管') && appSrc.includes('we-beta-lock-badge'),
+    '#491：锁定行必须给出「已由主题基底接管」的原因');
+}
+
+// ── #500：设置页内容比窗口高时显示可见滚动条 + 底部下滚提示条 ──────────────────
+{
+  const settingsCss = readFileSync(new URL('../src/styles/settings.js', import.meta.url), 'utf8');
+  assert.ok(settingsCss.includes('[data-we-settings-scroller="1"]')
+    && settingsCss.includes('[data-we-settings-scroller="1"]::-webkit-scrollbar-thumb'),
+    '#500：设置页滚动容器必须声明可见滚动条样式');
+  assert.ok(settingsCss.includes('.we-picker__scroll-cue') && settingsCss.includes('.we-picker__scroll-cue-btn'),
+    '#500：必须包含粘性底部下滚提示条样式');
+
+  const pickerCompSrc = readFileSync(new URL('../src/client/picker-component.js', import.meta.url), 'utf8');
+  assert.ok(pickerCompSrc.includes('data-we-settings-scroller')
+    && pickerCompSrc.includes('we-picker__scroll-cue-btn')
+    && pickerCompSrc.includes('onScrollDownCue'),
+    '#500：WallpaperPicker 必须绑定滚动容器探测与底部下滚提示按钮');
+
+  // 行为级测试：模拟一个溢出的设置弹窗滚动容器，验证标记、提示显隐与点击下滚
+  const scrollerListeners = {};
+  const scrollerAttrs = {};
+  const scroller = {
+    scrollTop: 0,
+    clientHeight: 400,
+    scrollHeight: 960,
+    scrollBy({ top }) { this.scrollTop += top; },
+    setAttribute(k, v) { scrollerAttrs[k] = v; },
+    removeAttribute(k) { delete scrollerAttrs[k]; },
+    getAttribute(k) { return scrollerAttrs[k] || null; },
+    addEventListener(ev, fn) { scrollerListeners[ev] = fn; },
+    removeEventListener(ev) { delete scrollerListeners[ev]; },
+    parentElement: null,
+  };
+  const rootEl = { parentElement: scroller };
+  let scrollCueState = false;
+  let cleanupEffect = null;
+  const withWinDoc = (cb) => {
+    const savedWin = globalThis.window;
+    const savedDoc = globalThis.document;
+    globalThis.window = {
+      getComputedStyle: (n) => (n === scroller ? { overflowY: 'auto' } : { overflowY: 'visible' }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    globalThis.document = { body: {}, documentElement: {} };
+    try { return cb(); } finally {
+      if (savedWin === undefined) delete globalThis.window; else globalThis.window = savedWin;
+      if (savedDoc === undefined) delete globalThis.document; else globalThis.document = savedDoc;
+    }
+  };
+  withWinDoc(() => {
+    const m = /const \[canScrollDown, setCanScrollDown\] = React\.useState\(false\);\s*[\s\S]*?(React\.useEffect\(\(\) => \{[\s\S]*?\}, \[[\s\S]*?\]\);)\s*const onScrollDownCue = \(\) => \{([\s\S]*?)\};/.exec(pickerCompSrc);
+    assert.ok(m, '#500：找不到滚动探测 effect 与 onScrollDownCue');
+    const fn = new Function('React', 'pickerRootRef', 'settingsScrollerRef', 'setCanScrollDown',
+      'sel', 'activeTab', 'pickerAppearanceSubTab', 'pickerFontOpen', 'pickerUiColorOpen', 'pickerDetailOpen', 'pickerGlassUiOpen', 'pickerGlassZonesOpen', 'pickerCornersOpen', 'pickerPresetsOpen',
+      'let effectCleanup; const r = Object.assign({}, React, { useEffect: (cb) => { effectCleanup = cb(); } }); '
+      + m[1].replace(/React\.useEffect/g, 'r.useEffect')
+      + '\nreturn { effectCleanup, onScrollDownCue: () => {' + m[2] + '} };');
+    const out = fn(React, { current: rootEl }, { current: null }, (updater) => {
+      scrollCueState = typeof updater === 'function' ? updater(scrollCueState) : updater;
+    }, { loaded: true, inventory: {}, pickerOpen: false }, 'system', 'theme', true, true, false, true, true, false, true);
+    cleanupEffect = out.effectCleanup;
+    assert.equal(scrollerAttrs['data-we-settings-scroller'], '1', '#500：溢出时必须在滚动容器上标记 data-we-settings-scroller="1"');
+    assert.equal(scrollCueState, true, '#500：内容超出可视高度时必须显示下滚提示');
+    out.onScrollDownCue();
+    assert.ok(scroller.scrollTop > 0, '#500：点击下滚提示按钮必须推动滚动容器向下滚动');
+    scroller.scrollTop = 560;
+    scrollerListeners.scroll();
+    assert.equal(scrollCueState, false, '#500：滚动到底部后下滚提示必须自动隐藏');
+    if (typeof cleanupEffect === 'function') cleanupEffect();
+    assert.equal(scrollerAttrs['data-we-settings-scroller'], undefined, '#500：卸载清理时必须移除滚动标记');
+  });
+  console.log('#500 设置页可见滚动条与底部下滚提示: ok');
+}
+
+// ── 壁纸卡片角标横向并排容器与统一样式契约 ────────────────────────────────────
+{
+  const panelCss = readFileSync(new URL('../src/styles/panel.js', import.meta.url), 'utf8');
+  const quickCss = readFileSync(new URL('../src/styles/quick.js', import.meta.url), 'utf8');
+  const qpSrc = readFileSync(new URL('../src/ui/quick-panel.js', import.meta.url), 'utf8');
+  assert.ok(panelCss.includes('.we-picker__card-tags')
+    && panelCss.includes('.we-picker__card-tags > .we-picker__card-type')
+    && panelCss.includes('.we-picker__card-tags > .we-picker__card-source')
+    && panelCss.includes('position: static;'),
+    '设置页壁纸卡片必须提供横向并排角标容器（.we-picker__card-tags）');
+  assert.ok(quickCss.includes('.we-qp__card-tags')
+    && quickCss.includes('.we-qp__card-tags > .we-qp__card-type')
+    && quickCss.includes('.we-qp__card-tags > .we-qp__card-source')
+    && qpSrc.includes('we-qp__card-tags'),
+    '快捷面板壁纸卡片必须提供横向并排角标容器（.we-qp__card-tags）');
+  assert.ok(panelCss.includes('rgba(18, 22, 30, 0.84)') && quickCss.includes('rgba(18, 22, 30, 0.84)'),
+    '类型角标必须带显式边框与深色半透底衬，避免黑色封面下背景消失');
+  console.log('壁纸卡片角标横向布局与样式契约: ok');
+}
+
+// ── #508：液态玻璃设置窗独立关闭底色与遮罩 ────────────────────────────────────
+{
+  const schemaSrc = readFileSync(new URL('../lib/settings-schema.js', import.meta.url), 'utf8');
+  assert.match(schemaSrc, /glassSettingsWindowClear:\s*false,/, '#508：glassSettingsWindowClear 默认必须为 false');
+  assert.match(schemaSrc, /glassSettingsWindowClear:\s*\{\s*kind:\s*'boolFalse'\s*\}/, '#508：kind 必须为 boolFalse');
+
+  const pickerCompSrc = readFileSync(new URL('../src/client/picker-component.js', import.meta.url), 'utf8');
+  assert.ok(pickerCompSrc.includes('"data-we-settings-window-clear": sel.glassSettingsWindowClear === true ? "" : undefined')
+    && pickerCompSrc.includes('onGlassSettingsWindowClear'),
+    '#508：WallpaperPicker 必须独立挂出 data-we-settings-window-clear 与传递 onGlassSettingsWindowClear');
+
+  const appSrc = readFileSync(new URL('../src/panel-tabs/appearance.js', import.meta.url), 'utf8');
+  assert.ok(/showMode\s*&&\s*!isSidebar\s*&&\s*!glassUnavailable\s*&&\s*themeMode\s*===\s*"glass"[\s\S]*weT\("透明设置窗底色"\)/.test(appSrc),
+    '#508：「透明设置窗底色」必须只在玻璃模式设置页挂载');
+
+  const qpSrc = readFileSync(new URL('../src/ui/quick-panel.js', import.meta.url), 'utf8');
+  assert.ok(qpSrc.includes('"onGlassSettingsWindowClear"'), '#508：侧栏档 ctx 占位表必须包含 onGlassSettingsWindowClear');
+
+  const glassCss = readFileSync(new URL('../packages/glass/src/glass-css.js', import.meta.url), 'utf8');
+  const maskHeader = 'body[data-we-glass-page][data-we-glass-window]:not([data-we-glass-fallback])[data-we-settings-window-mask-clear]';
+  const dlgHeader = 'body[data-we-glass-page][data-we-glass-window]:not([data-we-glass-fallback]) [role="dialog"]:has([data-slot="settings.section"] .we-picker[data-we-settings-window-clear]):where([data-we-surface-runtime="settings-window"])';
+  assert.ok(glassCss.includes(maskHeader) && glassCss.includes('--dsw-alias-bg-mask-1: transparent;'),
+    '#508：遮罩清零规则必须门控到壁纸引擎设置页且置 --dsw-alias-bg-mask-1: transparent');
+  assert.ok(glassCss.includes(dlgHeader + ' {')
+    && glassCss.includes('--dsw-alias-bg-layer-1: transparent;')
+    && glassCss.includes('--dsw-alias-bg-layer-2: transparent;')
+    && glassCss.includes('--dsw-alias-bg-layer-3: transparent;')
+    && glassCss.includes('--we-optics-bg: none;')
+    && glassCss.includes(dlgHeader + '::before {')
+    && glassCss.includes('background-color: transparent;')
+    && glassCss.includes('background-image: none;'),
+    '#508：设置窗清除规则必须清零底色层、optics 遮纱与 ::before 渐变，同时保留雾化与折射');
+
+  // 判据要有牙：真正让功能成立的是新规则（0,7,1）顺序无关地压过基础浅/深两条
+  //（0,3,1）/（0,4,1）。基础规则哪天加一个 :has()/:not()，功能会静默失效，
+  // 上面的字符串判据仍会全绿 —— 所以这里直接算特异性，并配一条负对照。
+  const baseLightHeader = 'body[data-we-glass-window] [role="dialog"]:has([data-slot="settings.section"]):where([data-we-surface-runtime="settings-window"])';
+  const baseDarkHeader = 'body[data-ds-dark-theme][data-we-glass-window] [role="dialog"]:has([data-slot="settings.section"]):where([data-we-surface-runtime="settings-window"])';
+  assert.ok(glassCss.includes(baseLightHeader + ' {') && glassCss.includes(baseDarkHeader + ' {'),
+    '#508：基础浅/深设置窗规则必须仍在（特异性对照的锚点）');
+
+  const specCmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const specificityOf = (selector) => {
+    let s = String(selector).replace(/:where\([^()]*\)/g, '');
+    let ids = 0, classes = 0, elements = 0;
+    // :has / :not / :is 取参数里最高的一条（与 CSS 规范一致）。
+    s = s.replace(/:(has|not|is)\(([^()]*)\)/gi, (m, kind, arg) => {
+      const best = arg.split(',').map(specificityOf).sort(specCmp).pop() || [0, 0, 0];
+      ids += best[0]; classes += best[1]; elements += best[2];
+      return '';
+    });
+    ids += (s.match(/#[\w-]+/g) || []).length;
+    classes += (s.match(/\[[^\]]*\]/g) || []).length;
+    s = s.replace(/\[[^\]]*\]/g, '');
+    classes += (s.match(/\.[\w-]+/g) || []).length;
+    classes += (s.match(/:(?!:)[a-z-]+/gi) || []).length;
+    elements += (s.match(/(?:^|[\s>+~])([a-z][\w-]*)/gi) || []).length;
+    return [ids, classes, elements];
+  };
+  const newSpec = specificityOf(dlgHeader);
+  const lightSpec = specificityOf(baseLightHeader);
+  const darkSpec = specificityOf(baseDarkHeader);
+  assert.ok(specCmp(newSpec, lightSpec) > 0 && specCmp(newSpec, darkSpec) > 0,
+    '#508：新规则特异性必须严格大于基础浅/深两条（否则底色清不掉，且无任何报错）');
+
+  const weakenedHeader = dlgHeader
+    .replace(':has([data-slot="settings.section"] .we-picker[data-we-settings-window-clear])', ':has([data-slot="settings.section"])')
+    .replace(':not([data-we-glass-fallback])', '');
+  assert.ok(!(specCmp(specificityOf(weakenedHeader), darkSpec) > 0),
+    '#508 负对照：把选择器削弱后（去掉类/属性判据与回退排除）特异性判据必须判红');
+
+  assert.ok(/settingsWindowNative[\s\S]{0,160}glassSurfacePolicy/.test(appSrc)
+    && /canClearWindow\s*&&\s*switchRow\(weT\("透明设置窗底色"\)/.test(appSrc),
+    '#508：设置窗口策略为「保留原生」时不得画该开关（避免死开关）');
+  console.log('#508 液态玻璃设置窗透明底色与遮罩契约: ok');
 }
 
 console.log('\nALL CLIENT CHECKS DONE');

@@ -186,8 +186,8 @@ const INLINE_MODULES = [
   },
   {
     file: 'src/ui/shell-cutout.js',
-    why: '1:1 还原 Prismux 单层连续视口 SVG mask 挖孔内圆角玻璃（Beta）运行时',
-    markers: ['function computeWeShellCutoutGeometry(', 'function syncWeShellCutoutRuntime(', 'function disposeWeShellCutoutRuntime('],
+    why: '1:1 还原 Prismux 单层连续视口 SVG mask 挖孔内圆角玻璃（Beta）运行时与对话区底部截断保护',
+    markers: ['function computeWeShellCutoutGeometry(', 'function syncWeShellCutoutRuntime(', 'function disposeWeShellCutoutRuntime(', 'function syncWeConversationCutoffRuntime(', 'function disposeWeConversationCutoffRuntime('],
   },
   {
     file: 'src/ui/nav-icon.js',
@@ -548,6 +548,12 @@ const INLINE_MODULES = [
     markers: ['var OCCLUSION_POLL_MS = ', 'function startOcclusionPolling(', 'function stopOcclusionPolling(',
       'function occlusionTick(', 'function deliverOcclusionSnapshot('],
   },
+  {
+    file: 'src/wallpaper/settings-yield.js',
+    why: '#476 设置窗让路：宿主设置对话框在场时暂停壁纸播放（遮罩背后变静态帧），并提供 body 标记给玻璃 CSS 降遮罩霜',
+    markers: ['var SETTINGS_YIELD_ATTR = ', 'function settingsYieldActive(', 'function syncSettingsYield(',
+      'function installSettingsYieldWatch(', 'function refreshSettingsYield('],
+  },
   // ── ADR-0016 第三刀：玻璃**运行时**（现 packages/glass/src/glass.js / glass-surfaces.js /
   //    glass-extra.js + effects.js 的玻璃段 + detectSoftwareRender）**已迁出主 bundle**，
   //    住 packages/glass/src/，由该包的 client.build.json 出产物，经 registerLayerHooks('glass')
@@ -651,7 +657,7 @@ const INLINE_MODULES = [
   {
     file: 'src/client/handlers/workshop-handlers.js',
     why: 'src/client.js 正文的「创意工坊」视图处理器（进/出视图、搜索/筛选/分页、工具安装、凭据、下载入队与任务轮询、Steam Guard 回填）—— 渲染器只读值 + 调这些；构建期内联在正文之前，同处一个扁平作用域',
-    markers: ['async function onEnterWorkshopView()', 'function onWorkshopSearchCommit(q)',
+    markers: ['async function onEnterWorkshopView(owner)', 'function onWorkshopSearchCommit(q)',
       'function onWorkshopTagToggle(tagName)', 'async function wsSearch(reset)',
       'async function onWorkshopInstallTool(mode, opts)', 'async function onWorkshopDownload(item)',
       'async function onWorkshopSubmitGuard(id, code)'],
@@ -709,6 +715,19 @@ const INLINE_MODULES = [
     file: 'src/client/update-notice.js',
     why: 'src/client.js 正文的更新公告组件（NOTICE_VERSION 哨兵、配图就绪探针节奏、UpdateNotice 组件与文案块）—— 构建期内联在正文之前，同处一个扁平作用域',
     markers: ['const NOTICE_VERSION', 'function UpdateNotice()', 'UPDATE NOTICE COPY（end）', 'we-update-notice__btn'],
+  },
+  {
+    // 皮肤中心互操作：顶层只有字面量状态与函数声明，运行时才解引用 selection / setSetting /
+    // applyEffects（与 update-notice 同口径 —— 内联在正文之前，同处一个扁平作用域）。
+    file: 'src/client/skin-interop.js',
+    why: '皮肤在台上 ⇒ 我方整族让路：只读对方 html[data-dsh-skin] + DOM 观察、退场 / 复位宽限、启动认领（不含网络轮询）',
+    markers: ['function skinYieldActive(', 'function enterSkinYield(', 'function exitSkinYield(', 'function installSkinInterop('],
+  },
+  {
+    // 破坏性动作的确认机制：顶层只有 const 箭头函数与函数声明，运行时才解引用 selection / emit。
+    file: 'src/client/confirm-rows.js',
+    why: '面板内确认（替代原生 window.confirm）：令牌增删 / armedIdOf / 确认行与删除说明行两枚渲染器，多个调用点共用',
+    markers: ['const armConfirm = ', 'const disarmConfirm = ', 'function renderConfirmRow(', 'function renderDeleteRow('],
   },
   {
     file: 'src/client/picker-tabs.js',
@@ -1314,8 +1333,31 @@ function assembleBundle({ id: bundleId, prelude, bodySrc, hostPackage = null, bo
   return outline.join('\n');
 }
 
+/**
+ * 每个浏览器侧 `.js` 都必须登记进 `INLINE_MODULES`。
+ *
+ * 为什么放在构建期：`verify-module-layout` 的孤儿判据是**软档**（`npm run verify` 不跑它，
+ * housekeeping 的 `warn-only` 又恒以 0 退出）⇒ 漏登记不会让任何必过门禁变红。而漏登记的
+ * 失效模式是静默的：文件不进产物、调用点到运行期才 `ReferenceError`。这里把它变成
+ * "本地 `npm run build` 就红"——判据本身只有一次集合差，完整的登记面仍由那条守卫负责。
+ */
+function assertNoOrphanSrcModules() {
+  const registered = new Set(INLINE_MODULES.map((m) => m.file));
+  const orphans = readdirSync(resolve(root, 'src'), { recursive: true })
+    .map((p) => 'src/' + String(p).split('\\').join('/'))
+    .filter((p) => p.endsWith('.js') && p !== 'src/client.js' && !registered.has(p))
+    .sort();
+  if (orphans.length > 0) {
+    console.error('[build-client] src/ 下有未登记进 INLINE_MODULES 的模块：\n  '
+      + orphans.join('\n  ')
+      + '\n  每个浏览器侧 .js 都要登记；漏登记的文件不会进产物，调用点到运行期才 ReferenceError。');
+    process.exit(1);
+  }
+}
+
 /** 主 bundle：立绘载荷注入只作用于它（子包没有 rope art）。 */
 function buildMainBundle() {
+  assertNoOrphanSrcModules();
   const source = readNormalized(resolve(root, 'src', 'client.js'));
   const { body: rawBody, codeStart: lineOffset } = stripHeader(source);
   const bodySrc = rawBody.replace(/\n+$/, '');

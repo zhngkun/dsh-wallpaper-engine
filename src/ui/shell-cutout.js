@@ -10,7 +10,16 @@
  *   4) 当右侧栏处于独立全透或独立自定义玻璃态时，SVG `<mask>` 同步为右侧栏挖出矩形洞，避免
  *      双层模糊叠加；
  *   5) 经 ResizeObserver + MutationObserver + CSS transition 60fps rAF 追踪，侧栏展开/折叠/
- *      拖拽与窗口缩放时挖孔零撕裂紧跟。
+ *      拖拽与窗口缩放时挖孔零撕裂紧跟；
+ *   6) Beta 底栏状态条模式（`data-we-beta-status-dock="on"`）下，按宿主语义锚点
+ *      `[data-composer-dock]`（缺失时 `[data-composer-stat]`，再退纯几何）定位输入卡下方
+ *      的统计行，把底部挖孔按它的顶沿收窄（`--we-stage-bottom-dock`），让该行落进底部
+ *      连续玻璃外框。**不写死构建哈希类名**（同 `findWeStageFrameElement` 的不变量）；
+ *   7) 对话区底部截断（`syncWeConversationCutoffRuntime`）：壁纸开启透底（`data-we-wallpaper`）
+ *      导致宿主 `[data-composer-seat]` 渐变失效时，将消息流（`[data-conversation-overscroll]` /
+ *      `[data-chat-flow]` 或 `[data-conversation-composer-overlay]`）底部通过 `clip-path`
+ *      精确截断在 `[data-composer-seat]` 顶沿（输入框之上），防止会话内容飘入输入卡背后
+ *      或压住底栏状态条，同时保留气泡 `backdrop-filter` 与流外按钮。
  *
  * 契约：浏览器安全（无 import / require / Node API），顶层无宿主读取副作用。
  */
@@ -123,16 +132,13 @@ function weCreateSvgEl(doc, tag) {
   return doc.createElement(tag);
 }
 
-/**
- * 运行时探针：精准定位 DSH 中间主工作区画窗（绝不写死构建哈希类名）。
- * 从 `[data-slot="conversation"]` / `[data-slot="conversation.view"]` / `[data-chat-flow]`
- * 向上回溯至 AppFrame 内、不含左/右侧栏的最高层可见内容列容器。
- */
-function findWeStageFrameElement(doc) {
-  if (!doc || typeof doc.querySelector !== "function") return null;
-  const anchor = doc.querySelector('[data-slot="conversation"], [data-slot="conversation.view"], [data-chat-flow], [data-slot="main.content"]');
+const WE_STAGE_PRIMARY_ANCHOR_SELECTOR =
+  '[data-slot="conversation"], [data-slot="conversation.view"], [data-chat-flow], [data-slot="main.content"]';
+const WE_STAGE_FALLBACK_ANCHOR_SELECTOR =
+  '[data-slot="main.conversation"], [data-conversation-region], [data-composer-seat]';
+
+function findWeStageFrameFromAnchor(doc, anchor, frameRoot) {
   if (!anchor) return null;
-  const frameRoot = doc.querySelector("[data-we-titlebar-anchor]");
   let best = null;
   for (let el = anchor; el && el !== doc.body && el !== doc.documentElement; el = el.parentElement) {
     if (el === frameRoot) break;
@@ -148,6 +154,22 @@ function findWeStageFrameElement(doc) {
     best = el;
   }
   return best;
+}
+
+/**
+ * 运行时探针：精准定位 DSH 中间主工作区画窗（绝不写死构建哈希类名）。
+ * 优先从活跃对话流锚点向上回溯；若处于无对话流的新会话空态，则回退至
+ * `[data-slot="main.conversation"]` / `[data-conversation-region]` / `[data-composer-seat]`，
+ * 回溯至 AppFrame 内、不含左/右侧栏的最高层可见内容列容器。
+ */
+function findWeStageFrameElement(doc) {
+  if (!doc || typeof doc.querySelector !== "function") return null;
+  const frameRoot = doc.querySelector("[data-we-titlebar-anchor]");
+  const primary = doc.querySelector(WE_STAGE_PRIMARY_ANCHOR_SELECTOR);
+  const fromPrimary = findWeStageFrameFromAnchor(doc, primary, frameRoot);
+  if (fromPrimary) return fromPrimary;
+  const fallback = doc.querySelector(WE_STAGE_FALLBACK_ANCHOR_SELECTOR);
+  return findWeStageFrameFromAnchor(doc, fallback, frameRoot);
 }
 
 function syncWeCutoutChromeAttrs(doc, active) {
@@ -189,7 +211,15 @@ function syncWeStageFrameAttr(doc, active) {
     if (existing[i] !== target) {
       existing[i].removeAttribute(WE_STAGE_FRAME_ATTR);
       existing[i].removeAttribute("data-we-right-open");
+      existing[i].removeAttribute("data-we-has-bottom-dock");
+      if (existing[i].style && typeof existing[i].style.removeProperty === "function") {
+        existing[i].style.removeProperty("--we-stage-bottom-dock");
+      }
     }
+  }
+  if (!target) {
+    const oldDocks = doc.querySelectorAll("[data-we-beta-status-dock-bar]");
+    for (let i = 0; i < oldDocks.length; i++) oldDocks[i].removeAttribute("data-we-beta-status-dock-bar");
   }
   if (target) {
     if (target.getAttribute(WE_STAGE_FRAME_ATTR) !== "1") target.setAttribute(WE_STAGE_FRAME_ATTR, "1");
@@ -300,6 +330,21 @@ function installWeShellCutout(doc) {
     } catch { /* ignore */ }
   }
 
+  /**
+   * 摘掉已经从文档里移除的观察目标。宿主若在切会话时重建 stage / 底栏节点，
+   * 旧节点会被 ResizeObserver 强引用到插件 dispose；这里按 isConnected 收口，
+   * 对稳定复用的节点是 no-op（测试替身没有 isConnected 时也不动）。
+   */
+  function pruneObserved() {
+    if (!resizeObserver || !observedTargets) return;
+    for (const el of observedTargets) {
+      if (el && el.isConnected === false) {
+        try { resizeObserver.unobserve(el); } catch { /* ignore */ }
+        observedTargets.delete(el);
+      }
+    }
+  }
+
   function applyHolePool(pool, holes, withRadius) {
     while (pool.length < holes.length) {
       const r = weCreateSvgEl(targetDoc, "rect");
@@ -328,6 +373,134 @@ function installWeShellCutout(doc) {
     }
   }
 
+/**
+ * 探测主画窗底部的状态统计条（轮次 / 速率 / token / 上下文占用环）：
+ * 仅在开启 `data-we-beta-status-dock="on"` 时收起底部挖孔高度，让该条自然落入
+ * Beta 单层连续玻璃底框（零额外 backdrop-filter，零布局抖动）。
+ */
+function measureWeStageBottomDock(doc, stageEl, stageRect) {
+  if (!doc || !stageEl || !stageRect) return { seatEl: null, dockEl: null, trimPx: 0 };
+  const body = doc.body;
+  if (!body || typeof body.getAttribute !== "function" || body.getAttribute("data-we-beta-status-dock") !== "on") {
+    return { seatEl: null, dockEl: null, trimPx: 0 };
+  }
+  const seatEl = typeof stageEl.querySelector === "function"
+    ? stageEl.querySelector("[data-composer-seat]")
+    : null;
+  if (!seatEl) return { seatEl: null, dockEl: null, trimPx: 0 };
+  const cardEl = typeof seatEl.querySelector === "function"
+    ? seatEl.querySelector("[data-composer-card]")
+    : null;
+  const cardRect = cardEl && typeof cardEl.getBoundingClientRect === "function"
+    ? cardEl.getBoundingClientRect()
+    : null;
+
+  // 找 dock：先认宿主**语义锚点**（不写死构建哈希类名 —— 见文件头 findWeStageFrameElement
+  // 的不变量）。`[data-composer-dock]` 是宿主 InputBar 里包住 renderSlot 与 ContextMeter 的
+  // 那一行（DSH 0.2.x 实测存在）；`[data-composer-stat]` 是行内的统计控件，锚点消失时可以
+  // 从它向上取一行。最后才退到纯几何扫描（后代、排除输入卡子树、取卡下方高度 14–64 的一行）。
+  let dockEl = findComposerDockByAnchor(seatEl, cardEl, stageEl);
+  if (!dockEl) dockEl = findComposerDockByGeometry(seatEl, stageEl, cardEl, cardRect, stageRect);
+
+  if (!dockEl || typeof dockEl.getBoundingClientRect !== "function") {
+    return { seatEl, dockEl: null, trimPx: 0 };
+  }
+  const dockRect = dockEl.getBoundingClientRect();
+  if (!dockRect || dockRect.height < 6 || dockRect.height > 64) {
+    return { seatEl, dockEl, trimPx: 0 };
+  }
+  if (dockRect.top <= stageRect.top + 160 || dockRect.bottom > stageRect.bottom + 8) {
+    return { seatEl, dockEl, trimPx: 0 };
+  }
+  let cutY = Math.round(dockRect.top - 1);
+  if (cardRect && cutY < cardRect.bottom) {
+    cutY = Math.round(dockRect.top);
+  }
+  const trimPx = Math.max(0, Math.round(stageRect.bottom - cutY));
+  if (trimPx < 8 || trimPx > 68 || (stageRect.height - trimPx) < 180) {
+    return { seatEl, dockEl, trimPx: 0 };
+  }
+  return { seatEl, dockEl, trimPx };
+}
+
+/** dock 的语义锚点（宿主 data-* 契约，见 measureWeStageBottomDock 上方注释）。 */
+const WE_BOTTOM_DOCK_ANCHOR_SELECTORS = ["[data-composer-dock]", "[data-composer-stat]"];
+
+/**
+ * 用宿主语义锚点找底部 dock 行；找不到返回 null。
+ * 优先级：`[data-composer-dock]`（整行容器）> `[data-composer-stat]`（行内控件，向上取一行）。
+ * 排除输入卡本身及其祖先，避免把 composer 卡当成 dock。
+ */
+function findComposerDockByAnchor(seatEl, cardEl, stageEl) {
+  if (!seatEl || typeof seatEl.querySelector !== "function") return null;
+  const containsCard = (el) => Boolean(
+    cardEl && el && typeof el.contains === "function" && el.contains(cardEl));
+  for (let i = 0; i < WE_BOTTOM_DOCK_ANCHOR_SELECTORS.length; i++) {
+    const anchor = seatEl.querySelector(WE_BOTTOM_DOCK_ANCHOR_SELECTORS[i]);
+    if (!anchor || anchor === cardEl || containsCard(anchor)) continue;
+    if (i === 0) return anchor;
+    // `[data-composer-stat]` 是行内控件：向上取第一个「卡下方一行」（高度 6–64）的祖先。
+    let cur = anchor.parentElement;
+    let row = null;
+    while (cur && cur !== seatEl && cur !== stageEl) {
+      if (containsCard(cur)) break;
+      const r = typeof cur.getBoundingClientRect === "function" ? cur.getBoundingClientRect() : null;
+      if (r && r.height >= 6 && r.height <= 64) row = cur;
+      cur = cur.parentElement;
+    }
+    if (row) return row;
+  }
+  return null;
+}
+
+/**
+ * 几何回退：遍历座位后代（排除输入卡子树），取输入卡下方、高度 14–64、带文字的最上一行。
+ * 只在语义锚点缺失时走这条；有锚点时不要宽扫，避免每次 rAF 都多付一次 DOM 遍历。
+ */
+function findComposerDockByGeometry(seatEl, stageEl, cardEl, cardRect, stageRect) {
+  if (!seatEl || !seatEl.children) return null;
+  const maxNodes = 400;
+  const stack = [seatEl];
+  let best = null;
+  let seen = 0;
+  while (stack.length && seen < maxNodes) {
+    const node = stack.pop();
+    const kids = node && node.children;
+    if (!kids) continue;
+    for (let i = 0; i < kids.length; i++) {
+      const el = kids[i];
+      if (!el || el === cardEl || el === stageEl) continue;
+      if (cardEl && typeof el.contains === "function" && el.contains(cardEl)) continue;
+      seen += 1;
+      if (seen > maxNodes) break;
+      const r = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+      if (r && r.height >= 14 && r.height <= 64
+        && String(el.textContent || "").trim()
+        && (!cardRect || r.top >= cardRect.bottom - 2)
+        && r.top > stageRect.top + 160 && r.bottom <= stageRect.bottom + 8) {
+        if (!best || r.top < best.top) best = { el, top: r.top };
+      }
+      if (el.children) stack.push(el);
+    }
+  }
+  return best ? best.el : null;
+}
+
+  function syncBetaStatusDockAttrs(stageEl, dockEl, active) {
+    if (typeof targetDoc.querySelectorAll === "function") {
+      const prev = targetDoc.querySelectorAll("[data-we-beta-status-dock-bar]");
+      for (let i = 0; i < prev.length; i++) {
+        if (!active || prev[i] !== dockEl) prev[i].removeAttribute("data-we-beta-status-dock-bar");
+      }
+    }
+    if (active && stageEl && dockEl) {
+      if (stageEl.getAttribute("data-we-has-bottom-dock") !== "1") stageEl.setAttribute("data-we-has-bottom-dock", "1");
+      if (dockEl.getAttribute("data-we-beta-status-dock-bar") !== "1") dockEl.setAttribute("data-we-beta-status-dock-bar", "1");
+    } else if (stageEl) {
+      stageEl.removeAttribute("data-we-has-bottom-dock");
+    }
+  }
+
   function syncNow() {
     if (disposed) return null;
     const stageEl = syncWeStageFrameAttr(targetDoc, true);
@@ -340,7 +513,16 @@ function installWeShellCutout(doc) {
     const stageRects = [];
     if (stageEl && typeof stageEl.getBoundingClientRect === "function") {
       const b = stageEl.getBoundingClientRect();
-      stageRects.push({ x: b.left, y: b.top, width: b.width, height: b.height });
+      const dockInfo = measureWeStageBottomDock(targetDoc, stageEl, b);
+      if (dockInfo.seatEl) ensureObserved(dockInfo.seatEl);
+      if (dockInfo.dockEl) ensureObserved(dockInfo.dockEl);
+      const bottomDockPx = dockInfo.trimPx;
+      syncBetaStatusDockAttrs(stageEl, dockInfo.dockEl, bottomDockPx > 0);
+      stageRects.push({ x: b.left, y: b.top, width: b.width, height: Math.max(0, b.height - bottomDockPx) });
+      if (stageEl.style && typeof stageEl.style.setProperty === "function") {
+        if (bottomDockPx > 0) stageEl.style.setProperty("--we-stage-bottom-dock", bottomDockPx + "px");
+        else stageEl.style.removeProperty("--we-stage-bottom-dock");
+      }
     }
 
     const rightSidebarRects = [];
@@ -355,6 +537,8 @@ function installWeShellCutout(doc) {
 
     const leftEl = targetDoc.querySelector('div:has(> [data-slot="sidebar"])');
     if (leftEl) ensureObserved(leftEl);
+    // 每次同步都收口一次：几何没变（下面会早退）也要把断开的旧节点摘掉。
+    pruneObserved();
 
     let radiusPx = WE_SHELL_CUTOUT_RADIUS_PX;
     try {
@@ -427,9 +611,22 @@ function installWeShellCutout(doc) {
     }
   }
 
+  function isShellLevelTransitionTarget(target) {
+    // 只有壳级元素（stage 自身或它的祖先）的 transform 才可能移动挖孔。
+    // 叶子级别的 hover 缩放 / 页签胶囊平移也会发 transitionrun，但它们不会改变
+    // stage 的几何 —— 为它们起 650ms 的逐帧 sync 纯属白跑。
+    if (!target || !cachedStageEl) return true;
+    try {
+      if (target === cachedStageEl) return true;
+      return typeof target.contains === "function" && target.contains(cachedStageEl);
+    } catch { return true; }
+  }
+
   function isLayoutTransition(ev) {
     const prop = ev && typeof ev.propertyName === "string" ? ev.propertyName.toLowerCase() : "";
-    return !prop || WE_SHELL_LAYOUT_TRANSITION_PROPS.has(prop);
+    if (!prop) return true;
+    if (prop === "transform") return isShellLevelTransitionTarget(ev && ev.target);
+    return WE_SHELL_LAYOUT_TRANSITION_PROPS.has(prop);
   }
 
   const onTransitionStart = (ev) => {
@@ -473,7 +670,7 @@ function installWeShellCutout(doc) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["data-sidebar-right-open", "data-sidebar-collapsed", "data-we-titlebar-anchor", "data-ds-dark-theme", "data-we-glass-page", "data-we-theme-mode", "data-we-inner-corners-beta"],
+        attributeFilter: ["data-sidebar-right-open", "data-sidebar-collapsed", "data-we-titlebar-anchor", "data-ds-dark-theme", "data-we-glass-page", "data-we-theme-mode", "data-we-inner-corners-beta", "data-we-beta-status-dock"],
       });
     } catch { /* ignore */ }
   }
@@ -535,4 +732,375 @@ function disposeWeShellCutoutRuntime() {
   if (!weShellCutoutHandle) return;
   try { weShellCutoutHandle.dispose(); } catch { /* ignore */ }
   weShellCutoutHandle = null;
+}
+
+// ── 对话区底部截断（壁纸透底时把消息流的底部裁切线抬高到输入框之上）───────────
+// 背景：宿主把 [data-composer-seat]（输入卡 + 底部状态行）作为 position:sticky; bottom:0
+// 放在 [data-conversation-scroll] 内部，并用「透明 → --dsw-alias-bg-base」渐变遮盖滚到
+// 输入框背后的历史消息；壁纸开启后 --dsw-alias-bg-base 置为 transparent（且座位禁止铺
+// 灰条底板），消息流于是会一路渲染到输入卡背后甚至穿透底栏状态条重叠显示。
+// 这里按宿主语义锚点定位消息流容器（[data-conversation-overscroll] / [data-chat-flow] 或
+// [data-conversation-composer-overlay]），用 clip-path 精确裁掉超出 [data-composer-seat]
+// 顶沿的部分：不新建 Backdrop Root（不破坏消息气泡 / 代码块的 backdrop-filter 模糊），
+// 也不影响位于消息流之外的回到底部按钮与 TurnNavigator。
+let weConversationCutoffHandle = null;
+
+function weReadInlineProp(el, prop) {
+  try {
+    if (el && el.style && typeof el.style.getPropertyValue === "function") {
+      return el.style.getPropertyValue(prop) || "";
+    }
+  } catch { /* ignore */ }
+  return "";
+}
+
+function weReadInlinePriority(el, prop) {
+  try {
+    if (el && el.style && typeof el.style.getPropertyPriority === "function") {
+      return el.style.getPropertyPriority(prop) || "";
+    }
+  } catch { /* ignore */ }
+  return "";
+}
+
+function weIsVisibleRect(el, rect) {
+  if (!el || !rect) return false;
+  if (!Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)
+    || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return false;
+  if (rect.width <= 1 || rect.height <= 1) return false;
+  try {
+    const st = typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    if (st && (st.display === "none" || st.visibility === "hidden")) return false;
+  } catch { /* ignore */ }
+  return true;
+}
+
+function weElementContains(ancestor, node) {
+  if (!ancestor || !node) return false;
+  if (ancestor === node) return true;
+  return typeof ancestor.contains === "function" && ancestor.contains(node);
+}
+
+/**
+ * 在单个 [data-conversation-scroll] 内查找需要底部截断的内容容器与 [data-composer-seat]。
+ */
+function findWeConversationCutoffEntry(scrollerEl) {
+  if (!scrollerEl || typeof scrollerEl.querySelector !== "function") return null;
+  const contentEl = (typeof scrollerEl.closest === "function" && scrollerEl.closest("[data-conversation-content]"))
+    || scrollerEl.querySelector("[data-conversation-content]")
+    || null;
+  if (contentEl && typeof contentEl.getAttribute === "function") {
+    const phase = contentEl.getAttribute("data-content-phase");
+    if (phase === "hero" || phase === "settling") return null;
+  }
+  const seatEl = scrollerEl.querySelector("[data-composer-seat]");
+  if (!seatEl) return null;
+
+  let targetEl = null;
+  const flowEl = scrollerEl.querySelector("[data-chat-flow]");
+  if (flowEl && !weElementContains(seatEl, flowEl)) {
+    const overscrollEl = typeof flowEl.closest === "function"
+      ? flowEl.closest("[data-conversation-overscroll]")
+      : null;
+    if (overscrollEl && weElementContains(scrollerEl, overscrollEl) && !weElementContains(overscrollEl, seatEl)) {
+      targetEl = overscrollEl;
+    } else if (flowEl.parentElement && flowEl.parentElement !== scrollerEl
+      && weElementContains(scrollerEl, flowEl.parentElement) && !weElementContains(flowEl.parentElement, seatEl)) {
+      targetEl = flowEl.parentElement;
+    } else {
+      targetEl = flowEl;
+    }
+  } else {
+    const overlayEl = scrollerEl.querySelector("[data-conversation-composer-overlay]");
+    if (overlayEl && !weElementContains(seatEl, overlayEl) && !weElementContains(overlayEl, seatEl)) {
+      let cand = overlayEl;
+      for (let p = overlayEl.parentElement; p && p !== scrollerEl; p = p.parentElement) {
+        if (weElementContains(p, seatEl)) break;
+        let disp = "";
+        try { disp = typeof getComputedStyle === "function" ? getComputedStyle(p).display : ""; } catch { /* ignore */ }
+        if (disp !== "contents") cand = p;
+      }
+      targetEl = cand;
+    }
+  }
+  if (!targetEl || weElementContains(targetEl, seatEl) || weElementContains(seatEl, targetEl)) return null;
+  return { scrollerEl, targetEl, seatEl };
+}
+
+function findWeConversationCutoffTargets(doc) {
+  if (!doc || typeof doc.querySelectorAll !== "function") return [];
+  const scrollers = doc.querySelectorAll("[data-conversation-scroll]");
+  const out = [];
+  for (let i = 0; i < scrollers.length; i++) {
+    const entry = findWeConversationCutoffEntry(scrollers[i]);
+    if (entry) out.push(entry);
+  }
+  return out;
+}
+
+/**
+ * 计算内容容器底边相对输入座位（[data-composer-seat]）顶沿超出的像素数；
+ * 返回 0 表示无需裁切。
+ */
+function computeWeConversationBottomCutPx(scrollerRect, targetRect, seatRect) {
+  if (!scrollerRect || !targetRect || !seatRect) return 0;
+  if (!Number.isFinite(scrollerRect.top) || !Number.isFinite(scrollerRect.height)
+    || !Number.isFinite(targetRect.bottom) || !Number.isFinite(targetRect.height)
+    || !Number.isFinite(seatRect.top) || !Number.isFinite(seatRect.height)) {
+    return 0;
+  }
+  if (scrollerRect.height <= 1 || targetRect.height <= 1 || seatRect.height <= 1) return 0;
+  if (seatRect.top <= scrollerRect.top + 40) return 0;
+  const cutoffY = Math.floor(seatRect.top);
+  const cutPx = Math.ceil(targetRect.bottom - cutoffY);
+  return cutPx > 0 ? cutPx : 0;
+}
+
+function installWeConversationCutoff(doc) {
+  const targetDoc = doc || (typeof document !== "undefined" ? document : null);
+  if (!targetDoc || !targetDoc.documentElement || !targetDoc.body) {
+    return { syncNow: () => {}, dispose: () => {} };
+  }
+  const body = targetDoc.body;
+  const win = targetDoc.defaultView || (typeof window !== "undefined" ? window : null);
+
+  let disposed = false;
+  let pendingRaf = 0;
+  const writtenTargets = typeof WeakMap === "function" ? new WeakMap() : null;
+  const activeTargets = typeof Set === "function" ? new Set() : null;
+  const observedTargets = typeof Set === "function" ? new Set() : null;
+  let resizeObserver = null;
+  let bodyObserver = null;
+
+  const scheduleFrame = (cb) => {
+    if (win && typeof win.requestAnimationFrame === "function") return win.requestAnimationFrame(cb);
+    if (typeof requestAnimationFrame === "function") return requestAnimationFrame(cb);
+    return setTimeout(cb, 16);
+  };
+  const cancelFrame = (id) => {
+    if (!id) return;
+    if (win && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(id);
+    else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    else clearTimeout(id);
+  };
+
+  function ensureObserved(el) {
+    if (!resizeObserver || !observedTargets || !el || observedTargets.has(el)) return;
+    try {
+      resizeObserver.observe(el);
+      observedTargets.add(el);
+    } catch { /* ignore */ }
+  }
+
+  function pruneObserved() {
+    if (!resizeObserver || !observedTargets) return;
+    for (const el of observedTargets) {
+      if (el && el.isConnected === false) {
+        try { resizeObserver.unobserve(el); } catch { /* ignore */ }
+        observedTargets.delete(el);
+      }
+    }
+  }
+
+  function restoreOne(el) {
+    if (!el || !el.style || !writtenTargets) return;
+    const rec = writtenTargets.get(el);
+    if (!rec) return;
+    const cur = weReadInlineProp(el, "clip-path");
+    if (cur === rec.written) {
+      try {
+        if (typeof el.style.removeProperty === "function") el.style.removeProperty("clip-path");
+        if (rec.beforeClip && typeof el.style.setProperty === "function") {
+          el.style.setProperty("clip-path", rec.beforeClip, rec.beforeClipPriority);
+        }
+      } catch { /* ignore */ }
+    }
+    writtenTargets.delete(el);
+    if (activeTargets) activeTargets.delete(el);
+  }
+
+  function restoreAll() {
+    if (!activeTargets) return;
+    for (const el of Array.from(activeTargets)) restoreOne(el);
+    activeTargets.clear();
+  }
+
+  function applyEntry(entry) {
+    const { scrollerEl, targetEl, seatEl } = entry;
+    ensureObserved(scrollerEl);
+    ensureObserved(targetEl);
+    ensureObserved(seatEl);
+    if (typeof scrollerEl.getBoundingClientRect !== "function"
+      || typeof targetEl.getBoundingClientRect !== "function"
+      || typeof seatEl.getBoundingClientRect !== "function") {
+      restoreOne(targetEl);
+      return false;
+    }
+    const scrollerRect = scrollerEl.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const seatRect = seatEl.getBoundingClientRect();
+    if (!weIsVisibleRect(scrollerEl, scrollerRect)
+      || !weIsVisibleRect(targetEl, targetRect)
+      || !weIsVisibleRect(seatEl, seatRect)) {
+      restoreOne(targetEl);
+      return false;
+    }
+    const cutPx = computeWeConversationBottomCutPx(scrollerRect, targetRect, seatRect);
+    if (cutPx <= 0) {
+      restoreOne(targetEl);
+      return false;
+    }
+    const clipVal = "inset(-9999px -9999px " + cutPx + "px -9999px)";
+    if (!targetEl.style || typeof targetEl.style.setProperty !== "function") return false;
+    let rec = writtenTargets ? writtenTargets.get(targetEl) : null;
+    if (!rec) {
+      rec = {
+        beforeClip: weReadInlineProp(targetEl, "clip-path"),
+        beforeClipPriority: weReadInlinePriority(targetEl, "clip-path"),
+        written: "",
+      };
+      if (writtenTargets) writtenTargets.set(targetEl, rec);
+    }
+    if (activeTargets) activeTargets.add(targetEl);
+    if (rec.written !== clipVal || weReadInlineProp(targetEl, "clip-path") !== rec.written) {
+      targetEl.style.setProperty("clip-path", clipVal);
+      rec.written = weReadInlineProp(targetEl, "clip-path") || clipVal;
+    }
+    return true;
+  }
+
+  function syncNow() {
+    if (disposed) return;
+    pruneObserved();
+    if (typeof body.getAttribute === "function" && body.getAttribute("data-we-wallpaper") === null) {
+      restoreAll();
+      return;
+    }
+    const entries = findWeConversationCutoffTargets(targetDoc);
+    const seen = typeof Set === "function" ? new Set() : null;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (applyEntry(entry) && seen) seen.add(entry.targetEl);
+    }
+    if (activeTargets && seen) {
+      for (const el of Array.from(activeTargets)) {
+        if (!seen.has(el)) restoreOne(el);
+      }
+    }
+  }
+
+  function scheduleSync() {
+    if (disposed || pendingRaf) return;
+    pendingRaf = scheduleFrame(() => {
+      pendingRaf = 0;
+      syncNow();
+    });
+  }
+
+  const onScroll = (ev) => {
+    if (disposed) return;
+    const t = ev && ev.target;
+    if (!t || t.nodeType !== 1) return;
+    if (typeof t.hasAttribute === "function" && t.hasAttribute("data-conversation-scroll")) {
+      if (typeof body.getAttribute === "function" && body.getAttribute("data-we-wallpaper") === null) {
+        restoreAll();
+        return;
+      }
+      const entry = findWeConversationCutoffEntry(t);
+      if (entry) applyEntry(entry);
+      else syncNow();
+      return;
+    }
+    // 兼容内层滚动容器（如 0.2 的 [data-conversation-composer-overlay] 或嵌套滚动包装）：
+    // 排除输入座位内部的草稿滚动，且仅当事件目标确实包着对话流或覆盖视图时同步。
+    if (typeof t.closest === "function" && !t.closest("[data-composer-seat]")) {
+      const outerScroller = t.closest("[data-conversation-scroll]");
+      if (outerScroller && (
+        (typeof t.hasAttribute === "function" && t.hasAttribute("data-conversation-composer-overlay"))
+        || (typeof t.querySelector === "function" && t.querySelector("[data-chat-flow], [data-conversation-composer-overlay]"))
+      )) {
+        if (typeof body.getAttribute === "function" && body.getAttribute("data-we-wallpaper") === null) {
+          restoreAll();
+          return;
+        }
+        const entry = findWeConversationCutoffEntry(outerScroller);
+        if (entry) applyEntry(entry);
+        else scheduleSync();
+      }
+    }
+  };
+
+  const onResize = () => scheduleSync();
+
+  if (typeof ResizeObserver === "function") {
+    resizeObserver = new ResizeObserver(() => scheduleSync());
+    ensureObserved(targetDoc.documentElement);
+  }
+
+  if (typeof MutationObserver === "function") {
+    bodyObserver = new MutationObserver((mutations) => {
+      if (disposed) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        const t = m && m.target;
+        // 忽略对话消息流内部的高频流式 DOM 更新（长度变化由 ResizeObserver 捕获）
+        if (t && t.nodeType === 1 && typeof t.closest === "function" && t.closest("[data-chat-flow]")) continue;
+        scheduleSync();
+        return;
+      }
+    });
+    try {
+      bodyObserver.observe(body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-content-phase", "data-we-wallpaper"],
+      });
+    } catch { /* ignore */ }
+  }
+
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    win.addEventListener("resize", onResize, { passive: true });
+  }
+
+  syncNow();
+
+  return {
+    syncNow,
+    scheduleSync,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelFrame(pendingRaf);
+      pendingRaf = 0;
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch { /* ignore */ } resizeObserver = null; }
+      if (observedTargets) observedTargets.clear();
+      if (bodyObserver) { try { bodyObserver.disconnect(); } catch { /* ignore */ } bodyObserver = null; }
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("scroll", onScroll, { capture: true });
+        win.removeEventListener("resize", onResize);
+      }
+      restoreAll();
+    },
+  };
+}
+
+function syncWeConversationCutoffRuntime(enabled) {
+  if (!enabled) {
+    disposeWeConversationCutoffRuntime();
+    return;
+  }
+  if (typeof document === "undefined" || !document.body) return;
+  // 状态未变时早退：emit() 链路（滑杆拖动 / 开关切换 / 轮换）会反复触发 setWallpaperActive(true)，
+  // 运行时已由 scroll / ResizeObserver / MutationObserver 驱动，不许在 emit() 上做同步全量布局。
+  if (!weConversationCutoffHandle) {
+    weConversationCutoffHandle = installWeConversationCutoff(document);
+  }
+}
+
+function disposeWeConversationCutoffRuntime() {
+  if (!weConversationCutoffHandle) return;
+  try { weConversationCutoffHandle.dispose(); } catch { /* ignore */ }
+  weConversationCutoffHandle = null;
 }

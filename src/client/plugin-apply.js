@@ -1,12 +1,12 @@
 /**
  * plugin-apply.js — 浏览器半边的插件入口 `apply(ctx)`（fiber 生命周期、启动链、宿主服务接线），
- * 从 `src/client.js` 整段搬出，函数体逐字未改。
+ * 从 `src/client.js` 整段搬出；`apply` 函数体搬出时逐字未改，此后只在文件尾追加了首帧后空闲门。
  *
  * 契约：
  *   1) 本文件不 import —— 构建期由 scripts/build-client.mjs 内联在正文之前，与正文同处一个扁平作用域；
  *      函数体引用的 selection / emit / loadPersisted / loadInventory / prefetchFontSetList 等自由名
  *      由正文与其它内联模块提供。
- *   2) 搬移只改了"声明住哪"：正文与拆前 src/client.js 的 2899–3452 行逐字节相同。
+ *   2) 搬移只改了"声明住哪"：`apply` 正文与拆出时相同；拆出后只在文件尾追加了 `afterFirstPaint`。
  *   3) 函数声明提升 ⇒ 正文里的 `exports.apply = apply;` 文本零改动；apply 只在宿主装载后调用一次，
  *      此时正文常量早已初始化完，不存在 TDZ 窗口。
  *   4) 函数体自身的清理链（fiber dispose：监听拆除 / 计时器 / 进行中的准备）随函数整体搬走，仍是
@@ -54,13 +54,30 @@ function apply(ctx) {
         layerUnsubs.set(layerId, subscribe(hooks.sync));
       };
       // 迟到注册（子包产物在挂载之后才求值）：补订阅 + 立刻对时 + emit 一次让面板把新模块画上。
+      // ⚠️ 启动链上这类注册是**成串**发生的（6 个子包陆续求值；每个层钩子既走 attacher、
+      // 又触发 registry 回调 ⇒ 旧写法每次注册各 emit 一次，实测启动期 17 次同步 emit，
+      // 每次都要跑完整 applyEffects 管线）。emit 的语义只是"通知订阅者重画/对时"，
+      // 同一微任务内的多次完全可以合并成一次（微任务在绘制之前）⇒ 这里只排队。
+      // 注意：**直接调用方的 emit 语义（同步）不变**，只合并注册表触发的这一族。
+      let registryEmitQueued = false;
+      const queueRegistryEmit = () => {
+        if (registryEmitQueued) return;
+        registryEmitQueued = true;
+        const flush = () => {
+          registryEmitQueued = false;
+          if (disposed) return;
+          try { emit(); } catch { /* 合并后的那次重画失败不许带崩注册链 */ }
+        };
+        if (typeof queueMicrotask === "function") queueMicrotask(flush);
+        else setTimeout(flush, 0);
+      };
       weSetLayerAttacher((layerId, hooks) => {
         attachLayer(layerId, hooks);
         try { hooks.sync(); } catch { /* 单层启动失败不许带崩挂载 */ }
-        emit();
+        queueRegistryEmit();
       });
       // 注册表本身变了也要重画（迟到登记的扩展模块描述符 —— 与层钩子同一次 bundle 求值）。
-      weSetRegistryListener(() => emit());
+      weSetRegistryListener(() => queueRegistryEmit());
       for (const [layerId, hooks] of weLayerHooks()) attachLayer(layerId, hooks);
       // 启动对时：挂载后的第一次 emit 由 applySelection 触发，但「轮播开关 / 场景实时
       // 渲染 / 帧率档 / 播放倍速」这族键不在 emit 订阅链里（syncRotationTimer /
@@ -158,6 +175,9 @@ function apply(ctx) {
       let ocWatch = 0;
       if (typeof setInterval === "function") {
         ocWatch = setInterval(() => {
+          // #532 S3-2：页面隐藏时不做复核 —— 后台标签页里壁纸本来就不画，`occlusionReason()`
+          // 也只是白算一遍 DOM 几何；回前台由 visibilitychange 那条事件立即补一次判定。
+          if (typeof document !== "undefined" && document.hidden === true) return;
           const now = occlusionReason();
           if (now === lastOcclusion) return;
           lastOcclusion = now;
@@ -165,6 +185,55 @@ function apply(ctx) {
           try { liveLog("play-state", liveStateBrief("occlusion-recheck")); } catch { /* ignore */ }
           emit();
         }, OCCLUSION_RECHECK_MS);
+      }
+      // #525：「人离开」判定。宿主 `GET /idle` 给出「最后一次输入距今多久」与「关闭显示器
+      // 阈值」—— 页面侧拿不到这两个值（没有系统空闲 API），只有宿主能取。15s 一拍、页面隐藏
+      // 时不拍；宿主说这个平台不支持就一次即停，不打无用的请求。判定进 `occlusionReason()`
+      // （见 src/client.js 的 `idleAwayActive`），复用既有暂停链，不新增状态机。
+      const IDLE_POLL_MS = 15000;
+      let idleWatch = 0;
+      let idleSupported = null;
+      const pollIdle = async () => {
+        if (disposed || idleSupported === false) return;
+        if (typeof document !== "undefined" && document.hidden === true) return;
+        const r = await apiFetch("/idle");
+        if (disposed || !r || !r.ok || !r.data || typeof r.data !== "object") return;
+        idleSupported = r.data.supported === true;
+        if (!idleSupported) return;
+        const offSec = Number(r.data.offSec);
+        const idleSec = Number(r.data.idleSec);
+        // offSec 0 = 永不熄屏 ⇒ 这条阈值不成立；锁屏则与阈值无关，立刻算「人离开」。
+        const away = r.data.locked === true
+          || (Number.isFinite(offSec) && offSec > 0 && Number.isFinite(idleSec) && idleSec >= offSec);
+        if (away === idleAwayActive) return;
+        idleAwayActive = away;
+        // 留痕：事后能一眼看出"那段时间为什么壁纸停了"（与 occlusion-recheck 同一族）。
+        try { liveLog("play-state", liveStateBrief(away ? "idle-away" : "idle-back")); } catch { /* ignore */ }
+        emit();
+      };
+      if (typeof setInterval === "function") {
+        idleWatch = setInterval(() => { pollIdle().catch(() => { /* 这一拍取不到：下一拍再来 */ }); }, IDLE_POLL_MS);
+        pollIdle().catch(() => { /* ignore */ });
+      }
+      // 人回来时**立刻**复查一拍，别干等 15 秒：鼠标/键盘、窗口聚焦、从后台切回都算。
+      // 节流 1s（拖拽/连击不会打出请求风暴）；只在「当前判在离开」时才真的发。
+      let idleWakeAt = 0;
+      const onIdleWake = () => {
+        if (disposed || !idleAwayActive) return;
+        const now = Date.now();
+        if (now - idleWakeAt < 1000) return;
+        idleWakeAt = now;
+        pollIdle().catch(() => { /* ignore */ });
+      };
+      const idleWakeEvents = [];
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        for (const t of ["focus", "pointerdown", "keydown"]) {
+          window.addEventListener(t, onIdleWake, t === "pointerdown" ? { capture: true, passive: true } : { capture: true });
+          idleWakeEvents.push(t);
+        }
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", onIdleWake);
       }
       // 图片 URL 源（Bing 每日一图）由宿主每天换图：客户端在**存在这类源**时低频重拉清单，
       // 让正在显示的壁纸跟着换（宿主把 lastFetchedAt 带进 media URL 当版本号 ⇒ 层键变化）。
@@ -262,10 +331,15 @@ function apply(ctx) {
         for (const [, unsubLayer] of layerUnsubs) unsubLayer();
         layerUnsubs.clear();
         if (ocWatch) { try { clearInterval(ocWatch); } catch { /* ignore */ } ocWatch = 0; }
+        if (idleWatch) { try { clearInterval(idleWatch); } catch { /* ignore */ } idleWatch = 0; }
+        // 模块级的「人离开」状态必须一起复位：停用/热重载时若正处在离开态，下一次挂载在
+        // `/idle` 回包前会继续卡在暂停链里（审计意见，#535）。
+        idleAwayActive = false;
         if (urlWatch) { try { clearInterval(urlWatch); } catch { /* ignore */ } urlWatch = 0; }
         if (invWatch) { try { clearInterval(invWatch); } catch { /* ignore */ } invWatch = 0; }
         if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
           for (const t of ocListeners) window.removeEventListener(t, onOcclusionChange);
+          for (const t of idleWakeEvents) window.removeEventListener(t, onIdleWake, { capture: true });
           if (pageShowBound) window.removeEventListener("pageshow", onBackVisible);
           window.removeEventListener("error", onClientError);
           window.removeEventListener("unhandledrejection", onClientError);
@@ -274,6 +348,9 @@ function apply(ctx) {
         }
         if (backVisBound && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
           document.removeEventListener("visibilitychange", onBackVisible);
+        }
+        if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+          document.removeEventListener("visibilitychange", onIdleWake);
         }
         if (warmBound && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
           document.removeEventListener("pointerdown", onWarmPointerDown, { capture: true });
@@ -330,6 +407,9 @@ function apply(ctx) {
         cancelPendingPersist(); // 模块级 persistTimer 不属于 fiber：不取消则 200ms 后仍会写一次
         cancelPendingFontSet(); // 字体集那条通道的 timer 同理（各自一个模块级 timer）
         cancelUserPropsCommit(); // 「壁纸属性」拖动期的尾部提交也是模块级 timer（同上）
+        // 创意工坊任务轮询与扫码轮询是模块级 interval：卸载/禁用后不主动停就会继续
+        // 每 0.7–2s 打一次 `/downloads` 并 emit。强制停（不带 owner）。
+        try { onLeaveWorkshopView(); } catch { /* 未内联时也不许带崩拆卸 */ }
         // media-info 探测的 AbortController 也要断开 (token 可能永远不再变化)
         abortMediaInfoProbe();
         // sceneVideo 时序补拉: 卸载后不该再拉 inventory (也不该钉住本次求值的闭包)
@@ -503,6 +583,10 @@ function apply(ctx) {
     ctx.effect(() => installLiveBootRestore() || undefined);
     ctx.effect(() => installRotationResumeListeners() || undefined);
     ctx.effect(() => installFocusHandback() || undefined);
+    // 指针注入的 window capture 监听按需装在 ensureLivePointer() 里（第一条 live 帧出现时）。
+    // 注册点不在这里，但**收尾必须挂 fiber**：否则每次模块重载都多 4 条监听，旧闭包还钉着
+    // 已摘除的渲染页 iframe（见 src/live-layer/pointer.js ensureLivePointer 的注释）。
+    ctx.effect(() => () => { try { disposeLivePointer(); } catch { /* ignore */ } });
   }
 
   // 3b. 皮肤中心互操作（皮肤在台上 ⇒ 我方整族退场）：只读对方两条公开信号，
@@ -514,9 +598,10 @@ function apply(ctx) {
   // 3. Chat-interface rope dock: the draggable pull-cord + glass repo side
   //    panel, portalled onto <body> under its own React root — independent of
   //    the settings view, floating above the conversation. Feature-detected
-  //    (react-dom without createRoot → skip) so minimal host/mocks stay safe.
+  //    (no createRoot in either react-dom/client or the legacy react-dom → skip)
+  //    so minimal host/mocks stay safe.
   if (ctx.effect && typeof document !== "undefined" &&
-      typeof ReactDOM !== "undefined" && typeof ReactDOM.createRoot === "function") {
+      typeof ReactDOMClient !== "undefined" && typeof ReactDOMClient.createRoot === "function") {
     ctx.effect(() => {
       let host = document.getElementById(ROPE_DOCK_ID);
       if (!host && document.body && typeof document.createElement === "function") {
@@ -525,7 +610,7 @@ function apply(ctx) {
         document.body.appendChild(host);
       }
       if (!host) return undefined;
-      const root = ReactDOM.createRoot(host);
+      const root = ReactDOMClient.createRoot(host);
       root.render(React.createElement(RopeDock, null));
       return () => {
         try { root.unmount(); } catch { /* already gone */ }
@@ -538,7 +623,7 @@ function apply(ctx) {
   //     RopeDock 是常驻入口，这里不同 —— 组件内部读 perfEnabled / perfFloat，关着就
   //     return null，不会画任何东西；打开后关掉配置面板仍然常驻（这正是用户要的）。
   if (ctx.effect && typeof document !== "undefined" &&
-      typeof ReactDOM !== "undefined" && typeof ReactDOM.createRoot === "function") {
+      typeof ReactDOMClient !== "undefined" && typeof ReactDOMClient.createRoot === "function") {
     ctx.effect(() => {
       let host = document.getElementById(PERF_FLOAT_HOST_ID);
       if (!host && document.body && typeof document.createElement === "function") {
@@ -547,7 +632,7 @@ function apply(ctx) {
         document.body.appendChild(host);
       }
       if (!host) return undefined;
-      const root = ReactDOM.createRoot(host);
+      const root = ReactDOMClient.createRoot(host);
       root.render(React.createElement(PerfFloat, null));
       return () => {
         try { root.unmount(); } catch { /* already gone */ }
@@ -592,5 +677,33 @@ function apply(ctx) {
     inventoryBootPrefetch = null;
     try { cancelFontSetListPrefetch(); } catch { /* 模块未内联时也不许二次抛 */ }
     try { reportClientDiag("boot-chain-failed", String((err && err.message) || err)); } catch { /* 诊断本身不许再抛 */ }
+  });
+}
+
+// ── 首帧后空闲门（从 src/client.js 搬到调用点旁）──────────────────────────────
+// 口径：宿主 `ClientEntries.start()` 对**每个**插件都 `create` + `loader.await()`，
+// 插件没法把自己摘出启动关键路径（#158 复核的更正 ①）；
+// 能减的只有"启动期别让宿主干重活"。inventory 的冷路径在大库上要等整轮扫描
+// （实测总延迟 1.6–2.0 s），而**首帧之前没有任何界面在等它** —— 所以这一腿排到首帧画完后
+// 的空闲时段：双 rAF 保证已经上屏，再 requestIdleCallback（1 s 兜底，躲开长任务）。
+// 没有浏览器 API（vm 测试台 / 非浏览器宿主）时立即放行，行为与本改动之前一致。
+function afterFirstPaint() {
+  return new Promise((resolve) => {
+    const w = typeof window !== "undefined" ? window : null;
+    if (!w || typeof w.requestAnimationFrame !== "function") { resolve(); return; }
+    let settled = false;
+    const done = () => { if (settled) return; settled = true; resolve(); };
+    // 绝对兜底：页面不可见 / 最小化 / 托盘启动时 Chromium 会冻结 rAF（遮挡复核那节的同一结论），
+    // 只靠双 rAF 可能永不回调 ⇒ inventory 一直不加载、列表停在"扫描 Wallpaper Engine…"。
+    // idle 的 timeout 只管 idle 阶段，管不到 rAF；这里给整条门加 1 s 上限（与 idle 兜底同口径）。
+    try { w.setTimeout(done, 1000); } catch { done(); return; }
+    const idle = () => {
+      try {
+        if (typeof w.requestIdleCallback === "function") w.requestIdleCallback(() => done(), { timeout: 1000 });
+        else if (typeof w.setTimeout === "function") w.setTimeout(done, 150);
+        else done();
+      } catch { done(); }
+    };
+    try { w.requestAnimationFrame(() => w.requestAnimationFrame(idle)); } catch { done(); }
   });
 }

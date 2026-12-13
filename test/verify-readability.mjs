@@ -468,7 +468,7 @@ function main() {
     //  用户口径：输入框退出思考玻璃作用域 ⇒ fill 接管的名单只剩
     // 气泡与两类代码围栏；输入卡在挂门规则里出现一次就算红（双向判据）。
     const roots = ['[class*="_bubble_"]',
-      '[data-chat-flow] .md-code-block', ':has(> pre > code)'];
+      '[data-chat-flow] .md-code-block', '[data-we-vcp-code]'];
     check('F2d bubble and message fences retain their slider fill; composer stays outside the thinking-glass scope',
       roots.every((anchor) => normal.some((r) => r.header.includes(anchor)
         && /background(?:-color)?: var\(--we-chat-glass-fill\)/.test(r.body)))
@@ -520,13 +520,13 @@ function main() {
     check('F2d2 reasoning and both file-card roots have no tint or backdrop blur',
       ['[data-vcp-reasoning]', '[data-changed-files]', '[data-presented-file]']
         .every((anchor) => normal.some((r) => r.header.includes(anchor) && clear(r.body))));
-    // ⚠️ v1.3.0 追版（本仓「思考触发条」面与上游 #134 的收敛口径）：`[data-turn-trigger]` **刻意
-    //   不在上面那一组** —— 上游原稿把思考触发条与推理面一起做成"清底 + 无霜"，本仓把它做成
+    // ⚠️ v1.3.0 追版（本仓「轮次触发回执」面与上游 #134 的收敛口径）：`[data-turn-trigger]` **刻意
+    //   不在上面那一组** —— 上游原稿把轮次触发回执与推理面一起做成"清底 + 无霜"，本仓把它做成
     //   "吃玻璃、可独立配置"的面（接管宿主专属令牌 `--dsw-alias-turn-trigger-bg` / `-hover`
     //   + 在锚点元素上挂模糊载体），门与那一组**相同**（`data-we-thinking-glass`，默认关）。
     //   两头都钉：① 它不得落进"清底 + 无霜"那组（否则我们的玻璃整组被 !important 压掉）；
     //   ② 它必须真的接了玻璃（令牌 + 模糊），而不是"摘出清底组之后什么都不剩"。
-    check('F2d2b 思考触发条刻意不在清底组，且真的接了玻璃（令牌 + 模糊载体，门同为 thinking-glass）',
+    check('F2d2b 轮次触发回执刻意不在清底组，且真的接了玻璃（令牌 + 模糊载体，门同为 thinking-glass）',
       !normal.some((r) => r.header.includes('[data-turn-trigger]') && clear(r.body))
       && normal.some((r) => r.header.includes('[data-we-thinking-glass]')
         && r.header.includes('[data-turn-trigger]')
@@ -540,7 +540,7 @@ function main() {
     const chip = normal.find((r) => r.header.includes('[data-chat-flow] :not(pre) > code')
       && r.header.includes('[data-vcp-rawhtml] :not(pre) > code'));
     check('F2d3 inline capsules keep the ten-percent mist and carry no backdrop carrier',
-      normal.some((r) => r.header === 'body[data-we-glass-page][data-we-thinking-glass]'
+      normal.some((r) => /^body(?::not\(\[data-we-off-capsule\]\))?\[data-we-glass-page\]\[data-we-thinking-glass\]$/.test(r.header)
         && declValue(r.body, '--dsw-alias-markdown-inline-code') === 'var(--we-capsule-glass-fill)')
       && normal.some((r) => r.header === 'body[data-we-glass-page]'
         && declValue(r.body, '--we-capsule-glass-fill') === 'rgba(var(--we-capsule-tint-rgb, 255, 255, 255), var(--we-inline-code-alpha, 0.10))')
@@ -625,13 +625,23 @@ function main() {
       && declValue(tools.body, '--dsw-alias-markdown-code-block-banner') === 'transparent'
       && declValue(tools.body, '--dsl-code-block-background') === 'transparent'
       && !/(?:^|[;\s])(?:color|filter|opacity)\s*:/.test(tools.body));
-    const fences = all.filter((r) => r.header.includes('.md-code-block') || r.header.includes(':has(> pre > code)'));
+    // 代码块吸顶条两挡（codeBannerNative / Unstick，默认关）是**用户显式 opt-in** 的例外：
+    // 取消吸顶挡只吃玻璃页门（默认配置「思考玻璃 = 关」下也必须生效），不在这条「fence 规则
+    // 一律挂思考玻璃门」的判据里；它的门控由 F2e2 单独钉住（#474 评审）。
+    const fences = all.filter((r) => (r.header.includes('.md-code-block') || r.header.includes(':has(> pre > code)')
+      || r.header.includes('[data-we-vcp-code]'))
+      && !r.header.includes('[data-we-code-banner-'));
     const gated = (h) => h.split(',').every((s) => s.includes('[data-we-glass-page]') && s.includes('[data-we-thinking-glass]'));
     check('F2e fence rules are opt-in and message-scoped',
       fences.length >= 5 && fences.every((r) => gated(r.header))
       && fences.every((r) => r.header.includes('[data-chat-flow]') || r.header.includes('[data-vcp-rawhtml]')));
     check('negative control: unguarded fence rules are rejected',
       !!fences[0] && !gated(fences[0].header.replaceAll('[data-we-thinking-glass]', '')));
+    const unstickRule = all.find((r) => r.header.includes('[data-we-code-banner-unstick]')
+      && r.body.includes('position: static'));
+    check('F2e2 取消吸顶挡只吃玻璃页门（默认配置下也生效，不要求思考玻璃）',
+      !!unstickRule && unstickRule.header.includes('[data-we-glass-page]')
+      && !unstickRule.header.includes('[data-we-thinking-glass]'));
     const native = normal.filter((r) => r.header.includes('.md-code-block') && !r.header.includes('> pre {'));
     check('F2f native Shiki foregrounds remain untouched; inner canvas is transparent',
       native.every((r) => !/(?:^|[;\s])(?:color|filter|opacity|mix-blend-mode)\s*:/.test(r.body))
@@ -1391,13 +1401,50 @@ function main() {
       legacy.every((r) => r < 4.5), legacy.map((r) => r.toFixed(2) + ':1').join(' / '));
   }
 
+  // ── F11b 内置预设的 themeColors（dark）必须在深色面板上达到 AA（#276 的另一半）──
+  // themeColors 是**成对**注册给宿主 `overrideTokens({ light, dark })` 的：宿主按当前
+  // colorScheme 取哪一套，`themeDarkSeparate` 只决定面板能否单独编辑深色列。所以
+  // 「浅色档预设把 dark 列原样抄成深字」不会被面板挡住，但用户切回深色 / 跟随外观后
+  // 正文会压在深底上 —— 实测 primary 在 #14161a 上只有 1.15:1，正是 #520 的反向。
+  {
+    const PANEL_BG_DARK = '#14161a';
+    const dir = new URL('../lib/glass-presets/', import.meta.url);
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+    const bad = [];
+    let seenPresets = 0;
+    for (const name of files) {
+      let doc;
+      try { doc = JSON.parse(readFileSync(new URL(name, dir), 'utf8')); } catch { continue; }
+      const colors = doc && doc.assets && doc.assets.font && doc.assets.font.values
+        && doc.assets.font.values.themeColors;
+      if (!colors || typeof colors !== 'object') continue;
+      seenPresets += 1;
+      for (const [role, pair] of Object.entries(colors)) {
+        if (!pair || typeof pair.dark !== 'string' || !/^#[0-9a-f]{6}$/i.test(pair.dark)) continue;
+        const r = contrast(hex2rgb(pair.dark), hex2rgb(PANEL_BG_DARK));
+        if (r < 4.5) bad.push(name + ':' + role + '=' + pair.dark + ' (' + r.toFixed(2) + ':1)');
+      }
+    }
+    check('F11b 内置预设的 themeColors.dark 在深色面板上达到 AA 4.5:1（#276 的另一半）',
+      seenPresets >= 2 && bad.length === 0,
+      'presets=' + seenPresets + (bad.length ? ' · ' + bad.join('; ') : ' · 全部达标'));
+    // 负对照：把浅色档的深字原样填进 dark 列必须判红（证明判据有牙）。
+    const legacyDark = ['#2b211c', '#6e5a4e'].map((v) => contrast(hex2rgb(v), hex2rgb(PANEL_BG_DARK)));
+    check('F11b negative control: 深字填进 dark 列会被同一条阈值判红',
+      legacyDark.every((r) => r < 4.5), legacyDark.map((r) => r.toFixed(2) + ':1').join(' / '));
+  }
+
   // ── I: 对话区薄纱（chatVeil）：常驻可调的整列承载面，0 = 现状 ─────────────
   // 两条失败路线（描边糊 / 按需开关边缘突兀）之后选的第三条：不是"失败时才出现"的
   // 补丁，而是用户自己调的常驻薄纱。0 时权重为 0 ⇒ 与接线前逐字节一致。
   {
-    const rule = CSS.match(/body\[data-we-wallpaper\] :is\([\s\S]{0,400}?\[data-conversation-scroll\][\s\S]{0,400}?header:has\(\[data-conversation-tabs\]\)[\s\S]{0,200}?background-color:\s*color-mix\(in srgb,\s*var\(--we-chat-veil-base\)\s*calc\(var\(--we-chat-veil, 0\) \* 100%\),\s*transparent\)/);
+    // #531：薄纱拆成两条独立规则（滚动容器 / 会话头各一条）——会话头那条的 subject 是
+    // header，不在消息更新的祖先链上；两条声明必须逐字同源。
+    const veilDecl = 'background-color:\\s*color-mix\\(in srgb,\\s*var\\(--we-chat-veil-base\\)\\s*calc\\(var\\(--we-chat-veil, 0\\) \\* 100%\\),\\s*transparent\\)';
+    const scrollVeil = new RegExp('body\\[data-we-wallpaper\\] \\[data-conversation-scroll\\]\\s*\\{\\s*' + veilDecl).test(CSS);
+    const headerVeil = new RegExp('body\\[data-we-wallpaper\\] header:has\\(\\[data-conversation-tabs\\]\\)\\s*\\{\\s*' + veilDecl).test(CSS);
     check('I1 对话区薄纱只挂壁纸门、用可调权重（0 = 完全透明，等于接线前）',
-      !!rule, rule ? 'rule present' : 'rule missing');
+      scrollVeil && headerVeil, 'scroll=' + scrollVeil + ' header=' + headerVeil);
     const writes = /if \(Number\(selection\.chatVeil\) > 0\) s\.setProperty\("--we-chat-veil"/.test(SRC);
     const removes = /else s\.removeProperty\("--we-chat-veil"\)/.test(SRC)
       && /s\.removeProperty\("--we-chat-veil"\);/.test(SRC);

@@ -269,8 +269,14 @@ const CSS_SETTINGS = `  /* ── 预设方案：两行四列的圆角表格（�
   .we-picker__card-shell { display: block; }
   .we-picker__card-head {
     display: flex; align-items: center; gap: 10px;
-    padding: 2px 2px 12px;
-    border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+    padding: 10px 12px;
+    /* #479③：设置页右侧「壁纸引擎」标题条 = 透明底 + 12px 圆角描边。
+       原来只有一条 1px 底边线（v1.5.0–1.5.2 一直是这个形状），压在玻璃上时
+       读成一条悬空的分隔线；改成整圈描边后它自己是一块"条"，与下面的卡片
+       分组（同样 12px 圆角）对齐。 */
+    border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+    border-radius: var(--we-radius-card, 12px);
+    background: transparent;
   }
   .we-picker__card-name {
     font-size: var(--we-fs-title, 15px); font-weight: 700; letter-spacing: -0.01em;
@@ -495,14 +501,37 @@ const CSS_SETTINGS = `  /* ── 预设方案：两行四列的圆角表格（�
   }
   .we-tabs__pill {
     position: absolute; top: 3px; left: 3px; bottom: 3px;
+    /* 底色 / 描边 / 阴影都搬到子元素 .we-tabs__pill-fill 上：父元素只管**平移**
+       （合成器属性，不引发布局），子元素管**形变**（移动中拉伸、到位收拢）。
+       两件事分开，才能在不碰平移节奏的前提下加上"液态"形变。 */
+    transition: transform 280ms var(--we-ease-out, cubic-bezier(0.32, 0.72, 0, 1));
+    will-change: transform;
+  }
+  .we-tabs__pill-fill {
+    position: absolute; inset: 0;
     border-radius: 7px;
     background: var(--dsw-alias-bg-layer-3, rgba(255, 255, 255, 0.18));
     box-shadow:
       0 1px 4px rgba(0, 0, 0, 0.16),
       inset 0 1px 0 rgba(255, 255, 255, 0.18),
       0 0 0 1px color-mix(in srgb, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.25)) 60%, transparent);
-    transition: transform 220ms var(--we-ease, cubic-bezier(0.16, 1, 0.3, 1));
-    will-change: transform;
+    /* 形变随页签切换重播（React key 换页签 ⇒ 节点重建 ⇒ 动画从头跑）。
+       起点与终点都是 scale(1,1) ⇒ 首帧与末帧重合，切换前后静止时胶囊形状不变。
+       原点居中（对称形变）：不依赖 JS 知道移动方向 —— 指示器往哪边走都是
+       "整体鼓一下再收拢"，这是液态指示器的标准形态，且不必为此在渲染函数里
+       引入组件级 ref（QuickPanel 的子渲染器必须是纯派生 + 装配，见 verify-client）。 */
+    transform-origin: center center;
+    animation: we-pill-morph 280ms var(--we-ease-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
+  }
+  @keyframes we-pill-morph {
+    0%   { transform: scale(1, 1); }
+    42%  { transform: scale(1.14, 0.86); }
+    100% { transform: scale(1, 1); }
+  }
+  /* 减弱动态效果：指示器直接到位（去掉平移与形变），只保留状态切换本身。 */
+  @media (prefers-reduced-motion: reduce) {
+    .we-tabs__pill { transition: none; }
+    .we-tabs__pill-fill { animation: none; }
   }
   .we-tabs__tab {
     position: relative; z-index: 1; flex: 1 1 0; min-width: 0;
@@ -731,6 +760,62 @@ const CSS_SETTINGS = `  /* ── 预设方案：两行四列的圆角表格（�
   /* 二维码由 canvas 逐模块绘制，模块一定是正方形（<pre> 会受字体宽高比影响被拉长）。 */
   .we-workshop__qr-canvas { display: block; margin: 0 auto; width: min(260px, 100%); height: auto; image-rendering: pixelated; background: #fff; border-radius: 8px; }
   .we-workshop__qr-status { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; font-size: var(--we-fs-body, 12px); }
+
+  /* #500：设置页滚动容器显式展示可见滚动条 + 底部「还有更多设置」提示条 */
+  [data-we-settings-scroller="1"] {
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
+    scrollbar-color: var(--dsw-alias-scrollbar-bg-l2, rgba(128, 128, 128, 0.5)) transparent;
+  }
+  [data-we-settings-scroller="1"]::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  [data-we-settings-scroller="1"]::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  [data-we-settings-scroller="1"]::-webkit-scrollbar-thumb {
+    background-color: var(--dsw-alias-scrollbar-bg-l2, rgba(128, 128, 128, 0.5));
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  [data-we-settings-scroller="1"]::-webkit-scrollbar-thumb:hover {
+    background-color: var(--dsw-alias-scrollbar-hover-l2, rgba(128, 128, 128, 0.72));
+  }
+  .we-picker__scroll-cue {
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+    display: flex;
+    justify-content: center;
+    padding: 14px 0 4px;
+    margin-top: -8px;
+    pointer-events: none;
+    background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--we-pmx-surface-2, rgba(20, 24, 34, 0.85)) 72%, transparent) 100%);
+  }
+  .we-picker__scroll-cue-btn {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--we-accent, #4f8cff) 52%, var(--we-pmx-border, rgba(128, 128, 128, 0.35)));
+    background: var(--we-pmx-surface-2, rgba(30, 36, 50, 0.92));
+    color: var(--we-pmx-ink, inherit);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+  }
+  .we-picker__scroll-cue-btn:hover {
+    border-color: var(--we-accent, #4f8cff);
+    background: color-mix(in srgb, var(--we-accent, #4f8cff) 18%, var(--we-pmx-surface-2, rgba(30, 36, 50, 0.96)));
+  }
 
 `;
 

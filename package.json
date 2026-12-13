@@ -1,11 +1,11 @@
 {
   "name": "dsh-plugin-wallpaper-engine",
-  "version": "1.5.1",
-  "description": "Wallpaper Engine backgrounds for the DSH web GUI: render your local Wallpaper Engine wallpapers behind the chat — Scene and Web in real time through the bundled WebWallGL engine, Video played directly — with iOS-style liquid glass, adjustable blur/scrim/border/opacity, custom typography and caret, and a liquid-glass makeover of the whole settings window. Prerequisite: DeepSeek Harness 0.2 kernel (including 0.2.0-rc.1/rc.2) and Node.js >=22.12.0. No version restriction on dsh-better-sidebar.",
+  "version": "1.5.4",
+  "description": "Wallpaper Engine backgrounds for the DSH web GUI: render your local Wallpaper Engine wallpapers behind the chat — Scene and Web in real time through the bundled WebWallGL engine, Video played directly — with iOS-style liquid glass, adjustable blur/scrim/border/opacity, custom typography and caret, and a liquid-glass makeover of the whole settings window. Prerequisite: DeepSeek Harness 0.2/0.3 kernel (including 0.2.0-rc.1+ and 0.3.0-rc.1+) and Node.js >=22.12.0. No version restriction on dsh-better-sidebar.",
   "type": "module",
   "engines": {
     "node": ">=22.12.0",
-    "dsh": "^0.2.0-rc.1"
+    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.1"
   },
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -61,10 +61,13 @@
     "lib/component-visibility.js",
     "lib/client.js",
     "lib/http-body.js",
+    "lib/web-storage-shim.js",
+    "lib/web-storage-store.js",
     "lib/json-response.js",
     "lib/pkg-read.js",
     "lib/scene-manifest.js",
     "lib/settings-schema.js",
+    "lib/token-secret.js",
     "lib/subpackage-boot.js",
     "lib/media/",
     "lib/media/transcode.js",
@@ -91,6 +94,7 @@
     "lib/workshop.js",
     "lib/depotdl.js",
     "lib/download-manager.js",
+    "lib/download-manager-qr.js",
     "lib/qr-console-runner.cjs",
     "lib/webwallgl/",
     "lib/we-assets.js",
@@ -149,6 +153,7 @@
     "README.beginner.md",
     "plugin-detail.zh.md",
     "plugin-detail.en.md",
+    "tools/trace-freeze.mjs",
     "locale/"
   ],
   "dsh": {
@@ -161,7 +166,47 @@
       ],
       "platform": "web",
       "immediately": true
-    }
+    },
+    "dataDirsVersion": 1,
+    "dataDirs": [
+      {
+        "path": ".dsh-wallpaper-engine",
+        "id": "main",
+        "label": "壁纸引擎",
+        "role": "config",
+        "env": ["DSH_WE_DATA_DIR"],
+        "allowOutsideHome": true,
+        "include": ["config.json"],
+        "children": [
+          { "path": "fontsets", "label": "字体集", "role": "assets" },
+          { "path": "glass-presets", "label": "玻璃预设", "role": "assets" },
+          { "path": "avatars", "label": "会话头像", "role": "assets" },
+          { "path": "mascot", "label": "吉祥物", "role": "assets" },
+          { "path": "overrides", "label": "首帧覆盖", "role": "assets" },
+          { "path": "live-frames", "label": "实时帧", "role": "assets" },
+          { "path": "thinking", "label": "思考态动图", "role": "assets" },
+          { "path": "web-storage", "label": "网页壁纸状态", "role": "assets" },
+          {
+            "path": "uploads",
+            "id": "uploads",
+            "label": "上传素材",
+            "role": "assets",
+            "env": ["DSH_WE_UPLOAD_DIR"],
+            "resolve": { "from": ".dsh-wallpaper-engine/config.json", "key": "uploadDir" },
+            "allowOutsideHome": true
+          },
+          {
+            "path": "cache",
+            "id": "cache",
+            "label": "缓存",
+            "role": "cache",
+            "env": ["DSH_WE_CACHE_DIR"],
+            "resolve": { "from": ".dsh-wallpaper-engine/config.json", "key": "cacheDir" },
+            "allowOutsideHome": true
+          }
+        ]
+      }
+    ]
   },
   "license": "MIT",
   "scripts": {
@@ -191,7 +236,7 @@
     "@deepseek-ai/dsh-client-runtime": ">=0.1.5-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": ">=0.1.5-rc.1",
     "@deepseek-ai/dsh-host-webserver": ">=0.1.5-rc.1",
-    "react": "^18.2.0"
+    "react": "^18.2.0 || ^19.3.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-runtime": {
@@ -205,7 +250,7 @@
     }
   },
   "dependencies": {
-    "webwallgl": "^3.1.1",
+    "webwallgl": "^3.2.0",
     "x11": "^4.3.1"
   },
   "overrides": {

@@ -8,18 +8,19 @@
  *   3) 顶层状态只有字面量（若有）：不读正文的 const、不挂监听 ⇒ 无 TDZ 风险。
  */
 // ── One-time "what's new" notice ─────────────────────────────────────────────
-// The notice carries four user-facing stories:
-//   ① session avatars got a big import upgrade — SVG / GIF / BMP / AVIF now
-//      supported, oversized images get an「auto-compress & import」escape hatch,
-//      and a crop dialog runs before upload (Extensions tab),
-//   ② a batch of fixes — live scene wallpapers in multiple windows stop kicking
-//      each other off; web-wallpaper audio reactivity under the strict sandbox;
-//      inline code in thinking blocks, native dropdown popups and the preset
-//      dialog display correctly again,
-//   ③ Linux X11 occlusion power saving — a covered window drops frames, a fully
-//      covered one pauses (more battery left),
-//   ④ a bold tip: enabling dark mode + the「作者自用」preset is one of the
-//      plugin's best looks.
+// The notice carries six user-facing stories (1.5.4):
+//   ① DSH 0.3 compatibility — the install gate accepts 0.3, React 19 is
+//      supported, and the rope dock / performance floaters are restored,
+//   ② security — wallpaper addresses are now unguessable HMACs, so no web
+//      page can enumerate or read/write local wallpapers,
+//   ③ cheaper CPU — serial thumbnails, async card decoding, hidden-tab polls
+//      stop, and thumbnail failures no longer decode a 43 MP original,
+//   ④ idle yield — live rendering, video and scene BGM stop at display-off
+//      or on lock, and resume on return,
+//   ⑤ web wallpapers completed — first frame cached, own state survives
+//      restarts, frame panel matches scenes,
+//   ⑥ conversation bottom cut — messages no longer bleed behind the composer.
+// The accent line below ① keeps the "DSH 0.2 / React 18 stays supported" note.
 // The notice art (GitHub star plea, shipped as lib/about/update-notice.jpg and
 // served by the /about-qr whitelist route — same family as the contact QRs,
 // NOT inlined: see src/about-assets.js) sits at the top with a caption
@@ -35,7 +36,7 @@
 // 的 /about-qr 白名单还没有 update-notice.jpg ⇒ 图 404。若照旧立刻弹窗，用户看到
 // 裂图，而「知道了」一关整版公告永久退场，配图等于永远没人看到。
 // ⚠️ 公告正文与配图是**随版本换血**的：改内容就要升哨兵（否则看过旧版的用户永远看不到
-// 新说明，改了等于没改 ⇒ 重弹一次是设计意图）。配图下方那行是**求星跳转** —— 与正文四条
+// 新说明，改了等于没改 ⇒ 重弹一次是设计意图）。配图下方那行是**求星跳转** —— 与正文六条
 // 各管一件事，同守 `art === "ready"` 的门控。
 // ⚠️ 1.4.2 是**纯缺陷修复版**（拖动吉祥物导致右侧栏按帧开合），公告正文一个字没改
 // ⇒ 哨兵**故意**停在 "1.4.1"：为一次 bugfix 再弹一遍同样的六条，是在消费用户的注意力。
@@ -45,7 +46,11 @@
 // （PR #452）+ 哨兵升到 "1.5.1"。哨兵不能停在 "1.5.0"：1.5.0 的用户点「知道了」写下去的
 // 是 "1.4.1" 没错，但 1.5.1 用户写下去的会是这个值 —— 下次改公告必须再升，否则他们永远
 // 看不到新说明。
-const NOTICE_VERSION = "1.5.1";
+// 1.5.2：外观/玻璃重构 + 安全加固；公告正文换成 1.5.2 六条，哨兵同步升到 "1.5.2"。
+// 1.5.3：浅色玻璃与「浅色壁纸专用」预设 + 卡顿大修；公告正文换成 1.5.3 六条。
+// 1.5.4：DSH 0.3 兼容 + 安全加固 + 卡顿/CPU 收口 + 人离开让路 + 网页壁纸补全 + 对话区裁切；
+// 正文换成 1.5.4 六条，哨兵升到 "1.5.4"。
+const NOTICE_VERSION = "1.5.4";
 // 配图就绪探针的节奏：HEAD 轮询到新白名单在场（=后端已重启）才弹；旧后端一直
 // 不在场超过 WAIT 则降级为**无图**弹出（文案信息完整；求星入口另有「关于」页那枚常驻按钮
 // 与它的重看按钮，不靠弹窗这一条命）。探针打在 /about-qr 上是自清洁的：404 响应 no-store、200
@@ -182,7 +187,7 @@ function UpdateNotice() {
   // ⚠️ 不要在这里写注释以外的逻辑：注释会被骨架判据剥掉（所以写注释是安全的），
   //    任何可执行 token 的增删都会让骨架判据判红。
   return React.createElement("div", { className: "we-update-notice", role: "alert" },
-    React.createElement("div", { className: "we-update-notice__title" }, weT("🎉 更新：创意工坊下载 · 壁纸可删 · 玻璃可调折射与追光")),
+    React.createElement("div", { className: "we-update-notice__title" }, weT("🎉 更新：安全加固 · 更省 CPU · 人离开让路 · 网页壁纸补全")),
     // 只有 ready 才渲染配图与说明行（timeout 降级态无图弹出，正文信息自足）。
     // 图下那行是**求星入口**（见下面的说明），所以它随配图同一条门控：无图降级态没有它，
     // 但求星入口另有「关于」页那枚常驻按钮兜住，不是唯一命脉。
@@ -213,26 +218,32 @@ function UpdateNotice() {
         title: weT("在浏览器里打开项目仓库"),
       }, weT("⭐ 去 GitHub 点亮 Star"))) : null,
     React.createElement("div", { className: "we-update-notice__body" },
-      // 行文体例（用户口径：简单公告）：简洁 + 大字 —— 只讲五件事，
+      // 行文体例（用户口径：简单公告）：简洁 + 大字 —— 只讲六件事，
       // 全部走 16pt callout（.we-update-notice__callout），每条一句不加尾巴长文。
       React.createElement("p", { className: "we-update-notice__callout" },
-        "① ", noticeEx(2), React.createElement("strong", null, weT("创意工坊下载")),
-        weT("：壁纸库多了「创意工坊」入口，搜索、按类型 / 分级 / 风格筛选，看中哪张一键下载到本地，和 WE 本地壁纸共用一个库；首次扫码登录 Steam，之后下载免密。")),
+        "① ", noticeEx(2), React.createElement("strong", null, weT("DSH 0.3 兼容")),
+        weT("：安装门禁不再拒绝 0.3；React 19 下拉绳、性能悬浮窗、右栏 tab 与设置页均已恢复。")),
+      React.createElement("p", {
+        className: "we-update-notice__callout we-update-notice__callout--accent",
+        style: { color: "var(--we-accent, #4f8cff)" },
+      },
+        React.createElement("strong", null, weT("0.2 继续支持")),
+        weT("：React 18 与 19 都在支持范围内，老宿主不用为了插件升级。")),
       React.createElement("p", { className: "we-update-notice__callout" },
-        "② ", noticeEx(2), React.createElement("strong", null, weT("下载的可以删")),
-        weT("：工坊下载的、手工拷进来的、自己上传的壁纸都能删，两次确认后真删；WE 库里的只读，点删除会提示去 Wallpaper Engine 里处理。")),
+        "② ", noticeEx(2), React.createElement("strong", null, weT("安全加固")),
+        weT("：壁纸地址改成算不出的哈希，任意网页不再能枚举或读写本机壁纸；升级会自动迁移旧属性与网页状态。")),
       React.createElement("p", { className: "we-update-notice__callout" },
-        "③ ", noticeEx(2), React.createElement("strong", null, weT("玻璃可调")),
-        weT("：新增圆角折射 + 鼠标追光（实验性，默认关）和镜面高光强度滑杆；开屏期间不再接管玻璃，输入框也能单独回原生底色。")),
+        "③ ", noticeEx(2), React.createElement("strong", null, weT("更省 CPU")),
+        weT("：缩略图改为单并发、卡片异步解码，后台轮询在页面隐藏时停手，缩略图生成失败也不再解码超大原图。")),
       React.createElement("p", { className: "we-update-notice__callout" },
-        "④ ", noticeEx(2), React.createElement("strong", null, weT("部署与手机端")),
-        weT("：DSH 挂在反向代理子路径下时插件不再全 404；手机等远程客户端打开 web 壁纸不再整块黑。")),
+        "④ ", noticeEx(2), React.createElement("strong", null, weT("人离开让路")),
+        weT("：到熄屏阈值或锁屏时，实时渲染、视频与场景 BGM 自动暂停，回来立刻恢复（Windows）。")),
       React.createElement("p", { className: "we-update-notice__callout" },
-        "⑤ ", noticeEx(2), React.createElement("strong", null, weT("更省资源")),
-        weT("：软件渲染下视频壁纸降到每秒 15 次绘制，Scene 暂停时不再每秒拉频谱；渲染引擎升到 webwallgl 3.1.1，修掉 Scene 右侧泛白。")),
+        "⑤ ", noticeEx(2), React.createElement("strong", null, weT("网页壁纸补全")),
+        weT("：冷启动不再先黑屏，布局与收藏能跨重启保留，出图面板与场景壁纸并齐。")),
       React.createElement("p", { className: "we-update-notice__callout" },
-        "⑥ ", noticeEx(2), React.createElement("strong", null, weT("另修一批")),
-        weT("：深色 + 软件渲染的白板、左栏偶发不透明、悬停卡色带、头像层重复布局、壁纸库被清空、star 数陈旧，都已修好。")),
+        "⑥ ", noticeEx(2), React.createElement("strong", null, weT("对话区裁切")),
+        weT("：消息不再穿到输入框背后或压住底栏状态条，滚到底自动还原。")),
       React.createElement("p", { className: "we-update-notice__hint" },
         weT("升级后建议重启一次 DSH，改动才完整生效；本提示每个新版本只出现一次，点下方按钮关闭后不再弹出，想回顾可到「设置 → 壁纸引擎 → 关于」重看。"),
         weT("本版已发布到 npm，可直接按包名安装。")),

@@ -38,7 +38,8 @@
  * 红了怎么办：不要放宽任何一条 —— 这 9 族必须整簇搬、只能经 `apply:` 面取实例、门面只能把
  * **本次 apply 会话**的实例交出去。改法见设计稿 §4.2 与 `lib/index.js` 的 R1 注释。
  */
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildIndex, routeModuleFiles } from './tools/host-route-index.mjs';
@@ -46,10 +47,8 @@ import { stripComments } from './tools/js-text.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 let failed = 0;
-const check = (name, ok, detail) => {
-  if (ok) console.log('  ✓ ' + name + (detail ? ' — ' + detail : ''));
-  else { console.log('  ✗ ' + name + (detail ? ' — ' + detail : '')); failed++; }
-};
+import { checkWithFail } from './tools/assert-harness.mjs';
+const check = checkWithFail(() => { failed++; });
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
 const code = (rel) => stripComments(read(rel));
 
@@ -287,14 +286,14 @@ check('这 9 族在 `lib/routes/` 里零残留', stillInMain.length === 0, still
   check('门面 applyView 的键集恰好 = 服务面 `apply` 的 15 键，且全部来自同一次会话', v.length === 0, v.join('；'));
 }
 
-// ⑥ 路由账：总条目 52（上游 1.4.0 新增 1 条 + glass 子包状态路由 1 条 + rope-art 1 条 + 图集清单 1 条
-// + pet-link 官方安装引导 state / install / uninstall 3 条 + 图片 URL 导入 1 条），
-// 这 9 族贡献 22 条（slides 族新增 1 条），全部挂在包内
+// ⑥ 路由账：总条目 53（1.5.x 各子包路由 + 上游路由；根 `/diag` 已随 issue #507 撤销），
+// 这 9 族贡献 22 条（`/slides` 族新增 1 条），全部挂在包内；另含思考态动图 `/thinking-gif` 1 条
 {
   const idx = buildIndex();
   const total = idx.routes.length;
   const owned = idx.routes.filter((r) => TOKEN_FAMILY_FILES.includes(r.src));
-  check('路由索引总条目 = 54（上游 1.4.0、glass 状态路由、rope-art、`/slides`、pet-link 安装 3 条、URL 导入 1 条、创意工坊 1 条、思考态动图 `/thinking-gif` 1 条后；9 族只换模块不换路径集合）', total === 54, '实测 ' + total + ' 条');
+  // 53 → 54：空闲阈值那条只读路由（#525）新增一条；这里只是索引快照，随新增路由同步。
+  check('路由索引总条目 = 54（根 `/diag` 撤销后；9 族只换模块不换路径集合；#525 新增空闲阈值路由）', total === 54, '实测 ' + total + ' 条');
   check('9 族的 22 条路由全部挂在包内（索引 src = packages/…；`slides` 复用媒体 token 表）', owned.length === 22, '实测 ' + owned.length + ' 条');
 }
 
@@ -342,6 +341,81 @@ check('这 9 族在 `lib/routes/` 里零残留', stillInMain.length === 0, still
   const half = base.filter((m) => TOKEN_FAMILY_FILES.slice(0, 4).includes(m.rel));
   const vD = clusterViolations(half);
   check('负对照：簇成员掉到 8 个以下（面地板）⇒ 判红', vD.some((s) => s.includes('面地板')), vD.join('；'));
+}
+
+// ⑨ #533：token 不可猜测（安装级 secret 的 HMAC）+ 旧 token 一次性迁移、不留双读
+{
+  const minted = /mintToken\(\s*tokenSecret\s*,\s*absPath\s*\)/.test(read('lib/kernel/host-session.js'));
+  check('铸造面走 `mintToken(tokenSecret, absPath)`（不再 base64url(路径) 直出）', minted);
+  check('铸造面源码里不再有 `toString(\'base64url\')` 的路径直出', !/toString\('base64url'\)/.test(code('lib/kernel/host-session.js')));
+
+  let ts = null;
+  try { ts = await import(pathToFileURL(join(ROOT, 'lib/token-secret.js')).href); } catch (e) {
+    check('可装载 `lib/token-secret.js`（#533 行为臂前置）', false, String(e && e.message).split('\n')[0]);
+  }
+  if (ts) {
+    const dir = mkdtempSync(join(tmpdir(), 'we-token-'));
+    const first = ts.loadOrCreateTokenSecret(dir);
+    const second = ts.loadOrCreateTokenSecret(dir);
+    check('secret 落盘且跨调用稳定（重启后同一路径的 token 不漂）', first.secret.equals(second.secret) && second.created === false);
+
+    const wp = join(dir, 'wall', 'index.html');
+    const token = ts.mintToken(first.secret, wp);
+    check('token = `v2_` + 32 字符，字符集 [A-Za-z0-9_-]', /^v2_[A-Za-z0-9_-]{32}$/.test(token));
+    check('同一路径恒等；换 secret 必变', token === ts.mintToken(first.secret, wp) && token !== ts.mintToken(Buffer.alloc(32, 7), wp));
+    const legacy = Buffer.from(wp, 'utf8').toString('base64url');
+    check('token 不再是路径的 base64url（任意网页算不出）', token !== legacy);
+    check('旧 token 可反解回路径；新 token / 垃圾串 / 相对路径一律 null',
+      ts.legacyTokenToPath(legacy) === wp && ts.legacyTokenToPath(token) === null
+      && ts.legacyTokenToPath('!!!') === null
+      && ts.legacyTokenToPath(Buffer.from('rel/x', 'utf8').toString('base64url')) === null);
+
+    const ws = join(dir, 'web-storage');
+    mkdirSync(ws, { recursive: true });
+    writeFileSync(join(ws, `${legacy}.json`), JSON.stringify({ layout: 'x' }));
+    const deps = {
+      readSettings: () => ({ userProps: { [legacy]: { text: 'Heng' }, 'not-a-token': {} } }),
+      mergeSettings: async () => {},
+      tokenFor: (p) => ts.mintToken(first.secret, p),
+      webStorageDir: () => ws,
+    };
+    let patched = null;
+    const stats = await ts.migrateLegacyTokens({ ...deps, mergeSettings: async (p) => { patched = p; } });
+    check('迁移：属性键改到新 token、解不出的键原样保留不删',
+      patched !== null && token in patched.userProps && 'not-a-token' in patched.userProps && !(legacy in patched.userProps),
+      patched ? Object.keys(patched.userProps).join(',') : 'no patch');
+    check('迁移：web-storage 文件改名、旧名不残留（不留双读）',
+      stats.storageFiles === 1 && readdirSync(ws).length === 1 && readdirSync(ws)[0] === `${token}.json`,
+      readdirSync(ws).join(','));
+    const again = await ts.migrateLegacyTokens({ ...deps, readSettings: () => ({ userProps: patched ? patched.userProps : {} }) });
+    check('迁移幂等：第二次零改动', again.settingsKeys === 0 && again.storageFiles === 0, JSON.stringify(again));
+
+    // 顺序判据（审计意见 #535）：文件改名必须在 `await mergeSettings` **之前**完成，
+    // 否则升级后首屏加载网页壁纸会按新 token 读到尚未改名的空快照。
+    const wsOrder = join(dir, 'web-storage-order');
+    mkdirSync(wsOrder, { recursive: true });
+    writeFileSync(join(wsOrder, `${legacy}.json`), JSON.stringify({ order: 'x' }));
+    let releaseGate;
+    const gate = new Promise((resolve) => { releaseGate = resolve; });
+    const pendingRun = ts.migrateLegacyTokens({
+      readSettings: () => ({ userProps: { [legacy]: { a: '1' } } }),
+      mergeSettings: () => gate,
+      tokenFor: (p) => ts.mintToken(first.secret, p),
+      webStorageDir: () => wsOrder,
+    });
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    const renamedWhilePending = readdirSync(wsOrder).includes(`${token}.json`);
+    releaseGate();
+    await pendingRun;
+    check('迁移顺序：web-storage 改名先于 `await mergeSettings`（升级首屏不读空快照）', renamedWhilePending);
+
+    // 接线判据（审计意见 #535）：只读目录不迁移；迁移用纯 mint，不往 mediaMap 里塞旧路径。
+    const hostSession = read('lib/kernel/host-session.js');
+    check('只读目录（ephemeral secret）跳过 token 迁移', /if \(!tokenSecretState\.ephemeral\) \{/.test(hostSession));
+    check('迁移的铸造函数是纯 mint（不走会写 mediaMap 的 tokenFor）',
+      /mintOnly = \(absPath\) => mintToken\(tokenSecret, absPath\)/.test(hostSession)
+      && /tokenFor: mintOnly/.test(hostSession));
+  }
 }
 
 console.log('');

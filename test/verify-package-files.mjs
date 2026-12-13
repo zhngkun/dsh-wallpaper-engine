@@ -522,7 +522,21 @@ async function main() {
     // verify 115→116 / all 128→129：新增 test/verify-glass-boot-hold.mjs（#435 开屏不接管：
     //     扣留整族门控 + 两路放行 + 放行后重挂 + dispose 复位）。
     // verify 116→117 / all 129→130：新增 test/verify-glass-theme.mjs（原生外观行锁定与主题自愈）。
-    const CHAIN_FLOOR = { verify: 117, docs: 6, smoke: 7, all: 131 };    /** 地板表与 GROUPS 的对齐体检：键名必须与**组名**逐一对齐（纯函数 ⇒ 负对照可直接喂）。 */
+    // verify 117→118 / all 131→132：新增 test/verify-glass-residue.mjs（玻璃行停用残留对账，硬档）。
+    // verify 118→119 / all 132→133：新增 test/verify-image-preview-warm.mjs（#469 图片缩略图闲时预热：
+    //     双队列让路 / 串行呼吸 / 冷却 / env 逃生口 / 失败静默 / 同键合流 + kernel→session→inventory 接线，硬档）。
+    // verify 119→120 / all 133→134：新增 test/verify-glass-code-banner.mjs（代码块吸顶条两挡：
+    //     原生实底 + 取消吸顶；含「两个 ctx 都必须提供处理器」这条防"点不动"的硬项）。
+    // verify 120→123 / all 134→137：合流后新增三条硬档 —— `test/verify-settings-yield.mjs`
+    //     （#476 设置窗让路：判据 / 暂停恢复 / 遮罩降霜 / 负对照）、
+    //     `test/verify-token-walk-async.mjs`（令牌目录扫描不阻塞宿主事件循环：实测 2 万条目
+    //     同步遍历卡住宿主 167ms）与 `test/verify-frames-orphan-sweep.mjs`
+    //     （帧缓存孤儿回收：误删在用产物 = `/scene-frame` 404，只有实时渲染重抓才自愈）。
+    // verify 124→125 / all 138→139：新增 `test/verify-glass-hot-path.mjs`（#531 消息热路径
+    //     :has() 清零 + glass-hot-dom.js 运行时镜像行为）。
+    // ⚠️ 各分支都在 119/120 的基础上加守卫，合流后以 `node test/run-guards.mjs <组> --list-json`
+    //    现算为准（当前实测 verify 125 / all 139），别照抄任一侧的历史值。
+    const CHAIN_FLOOR = { verify: 125, docs: 6, smoke: 7, all: 139 };    /** 地板表与 GROUPS 的对齐体检：键名必须与**组名**逐一对齐（纯函数 ⇒ 负对照可直接喂）。 */
     const floorGaps = (groups, floors) => groups.map(([, g]) => g).filter((g) => !Number.isInteger(floors[g]));
     const problems = floorGaps(GROUPS, CHAIN_FLOOR).map((g) => '地板表缺组 ' + g
       + '（键名要写**组名**：`verify`/`docs`/`smoke`/`all`，不是脚本键名 `verify:docs`/`verify:all`）');

@@ -12,7 +12,8 @@
 let weVfHandle = 0;     // requestVideoFrameCallback handle
 let weRafId = 0;        // requestAnimationFrame fallback handle
 let weResizeObs = null; // ResizeObserver (canvas size / DPR changes)
-let weDrawCtx = null;   // { canvas, video, fit }
+// { canvas, video, fit, cssW, cssH } —— cssW/cssH 是画布的 CSS 尺寸缓存（见 weDrawFrame）。
+let weDrawCtx = null;
 
 // 绘制帧率上限：「Edge 兼容」下 <video> 被藏到屏外、改由 canvas 逐帧
 // drawImage 上屏（见 buildVideoMedia 的 Edge 镜像分支），每帧都是一次纹理回读 +
@@ -26,6 +27,26 @@ const WE_DRAW_FPS_CAP = 30;
 const WE_DRAW_MIN_INTERVAL_MS = 1000 / WE_DRAW_FPS_CAP - 0.5;
 /** 上一笔 drawImage 的时间戳；0 = 还没有首绘（首绘不许被节流吃掉）。 */
 let weLastDrawAt = 0;
+
+// ── 面板可见时的节能绘制档（#469）────────────────────────────────────────────
+// 现场实测（Iris Xe 核显）：4K60 视频壁纸经本画布路径播放时 GPU 3D 已到 85%+
+// （VideoDecode 另有 ~40%），此时打开壁纸选择面板，面板的玻璃实时模糊合成 +
+// 缩略图解码把页面 rAF 从 44fps 再压到 32fps —— 用户感知"打开面板整页卡、FPS 暴跌"。
+// 面板遮挡壁纸（用户此刻根本看不清壁纸细节），把绘制上限降到 15fps：释放出的
+// GPU 正好补给面板合成，壁纸动效变缓但几乎不可察觉，关面板立即恢复 30fps。
+// 节能档只动「这一帧画不画」的闸门，解码与 rVFC/rAF 的重挂节奏不变（见 weDrawTick）。
+const WE_ECO_DRAW_FPS_CAP = 15;
+/** 节能档的最小间隔，与另外两档同形（0.5ms 浮点容差同理，见 WE_DRAW_MIN_INTERVAL_MS）。 */
+const WE_ECO_MIN_INTERVAL_MS = 1000 / WE_ECO_DRAW_FPS_CAP - 0.5;
+/** 面板可见标志（quick-panel 经 weSetEcoDraw 置位；同一 bundle 的扁平作用域直呼）。 */
+let weEcoDraw = false;
+function weSetEcoDraw(on) {
+  const next = Boolean(on);
+  if (weEcoDraw === next) return;
+  weEcoDraw = next;
+  // 不重置 weLastDrawAt：档位切换从下一笔 tick 起按新闸生效即可 ——
+  // normal→eco 最多多画一帧（无感），eco→normal 最多多等 66ms（无感）。
+}
 
 // ── 软渲染下再降一档（Video 缺降级能力）────────────────────────────────
 // 为什么在这里：30fps 上限治的是「canvas 路径本身贵」；软件渲染
@@ -82,7 +103,7 @@ function weStopDraw() {
 // Detach is NOT enough: a playing <video> is a GC root and keeps decoding in
 // the background after removal — every rotation switch used to accumulate one
 // more background decoder. Pause + clear src BEFORE dropping the node.
-function weDrawFrame() {
+function weDrawFrame(cssSize) {
   const ctx = weDrawCtx;
   if (!ctx || !ctx.canvas.isConnected) return;
   const video = ctx.video;
@@ -91,10 +112,34 @@ function weDrawFrame() {
   const canvas = ctx.canvas;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   // Cap the bitmap at the video's native resolution; CSS does the upscaling.
-  const cw = Math.max(1, Math.min(vw, Math.round(canvas.clientWidth * dpr)));
-  const ch = Math.max(1, Math.min(vh, Math.round(canvas.clientHeight * dpr)));
+  //
+  // CSS 尺寸的来源（**为什么不能每帧读 canvas.clientWidth**）：
+  //   读 clientWidth/clientHeight 会强制 style+layout flush。面板动画、React 重渲染
+  //   已经把布局弄脏时，这一读就把「本来能合并的样式重算」变成同步布局；30fps 档下
+  //   每画一笔读一次（60Hz 输入 1 秒 31 笔 ≈ 60 次强制布局），正是本次优化要消掉的代价。
+  //   ⇒ 把 CSS 尺寸缓进 weDrawCtx 的 cssW/cssH：
+  //     · ResizeObserver 回调自带 entry.contentRect（浏览器已算好、不触发强制布局）⇒ 写缓存；
+  //     · 首绘 / loadeddata / 无参 RO 回调 ⇒ 只读缓存；
+  //     · 缓存尚未就绪（首绘时 RO 还没回调过）才回落读一次 clientWidth/clientHeight 并写回。
+  //   ⇒ weDrawTick 的热路径（无参 weDrawFrame()）从此只读缓存，**不再触发布局读取**。
+  //   ⚠️ 回落**必须**保留：首绘时缓存是空的，那一次读是必需的，不是浪费。
+  if (cssSize) {
+    // 隐藏态（display:none / 面板还没布局）contentRect 可能给 0；不拿 0 覆盖缓存，
+    // 否则恢复显示之前每笔 tick 又会回落读布局（读一次就写回正值缓存）。
+    if (cssSize.width > 0 && cssSize.height > 0) {
+      ctx.cssW = cssSize.width;
+      ctx.cssH = cssSize.height;
+    }
+  } else if (!(ctx.cssW > 0) || !(ctx.cssH > 0)) {
+    ctx.cssW = canvas.clientWidth;
+    ctx.cssH = canvas.clientHeight;
+  }
+  const cw = Math.max(1, Math.min(vw, Math.round(ctx.cssW * dpr)));
+  const ch = Math.max(1, Math.min(vh, Math.round(ctx.cssH * dpr)));
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
-  const g = canvas.getContext("2d");
+  // 2D 上下文句柄随 ctx 缓存（getContext 每次是一次哈希查找；同一 canvas 的
+  // "2d" 上下文永远是同一个对象）。
+  const g = ctx.g2d || (ctx.g2d = canvas.getContext("2d"));
   g.clearRect(0, 0, cw, ch);
   // Same semantics as CSS object-fit (cover / contain / center / fill).
   const vr = vw / vh, cr = cw / ch;
@@ -114,7 +159,9 @@ function weDrawFrame() {
   g.drawImage(video, sx, sy, sw, sh, dx, dy, dw, dh);
   // 这一笔落下之前画布底是写死的 #000（见 buildMedia 的 Edge 镜像分支）：切层内容闸门
   // 据此判"新层有画面了"（见 src/live-layer.js 的 layerContentReady / noteLayerContent）。
-  canvas.dataset.weDrawn = "1";
+  // 只在**从无到有**时写一次：每帧写同一个值仍会产生一次属性变更记录（MutationObserver
+  // 那边有 attributeFilter，但白付的记录还是白付）。
+  if (canvas.dataset.weDrawn !== "1") canvas.dataset.weDrawn = "1";
   noteLayerContent(canvas);
 }
 function weDrawTick() {
@@ -124,9 +171,15 @@ function weDrawTick() {
   // 首绘直接画；之后只画「距上一笔够一帧」的那些，其余帧只重挂回调。
   // 节流只决定「这一帧画不画」，rVFC / rAF 的重挂节奏不变（视频照常解码）。
   // #411：软渲染再降一档（15fps）；硬件路径仍是 30fps 上限。
+  // #469：硬件路径上再按面板可见性取闸 —— 面板可见走 15fps 节能档（软渲染本就 15fps，
+  //   不叠加）。档位只影响「这一帧画不画」，见上方 WE_ECO_DRAW_FPS_CAP 的注释。
   const softRender = isSoftRenderThrottled();
   if (softRender) noteSoftRenderThrottle();
-  const minInterval = softRender ? SOFT_RENDER_MIN_INTERVAL_MS : WE_DRAW_MIN_INTERVAL_MS;
+  const minInterval = softRender
+    ? SOFT_RENDER_MIN_INTERVAL_MS
+    : weEcoDraw
+      ? WE_ECO_MIN_INTERVAL_MS
+      : WE_DRAW_MIN_INTERVAL_MS;
   if (weLastDrawAt === 0 || now - weLastDrawAt >= minInterval) {
     weLastDrawAt = now;
     weDrawFrame();
@@ -147,6 +200,9 @@ function weStartDraw(canvas, video, customFit) {
     fit: customFit
       ? (getComputedStyle(document.body).getPropertyValue("--we-object-fit").trim() || "cover")
       : "cover",
+    // CSS 尺寸缓存：首绘时 RO 还没回调过 ⇒ 先由首绘读一次并写回（见 weDrawFrame）。
+    cssW: 0,
+    cssH: 0,
   };
   weDrawFrame(); // first paint (a paused wallpaper never presents new frames)
   // If the video is still loading while paused, neither the paint above nor
@@ -157,7 +213,16 @@ function weStartDraw(canvas, video, customFit) {
   }
   if (video.requestVideoFrameCallback) weVfHandle = video.requestVideoFrameCallback(weDrawTick);
   else weRafId = requestAnimationFrame(weDrawTick);
-  weResizeObs = new ResizeObserver(() => weDrawFrame());
+  // 尺寸变化立即重画（A6：不受绘制节流影响）。回调把 entry.contentRect 写进尺寸缓存
+  // —— 浏览器已经算好这个矩形，再去读 clientWidth 就是白付一次强制布局；tick 热路径
+  // 之后也读这份缓存，不再每帧碰布局。
+  // ⚠️ 无参回调（旧宿主 / 测试夹具）沿用缓存；只有缓存还没就绪时才由 weDrawFrame 回落读一次。
+  weResizeObs = new ResizeObserver((entries) => {
+    const entry = entries && entries[0];
+    weDrawFrame(entry && entry.contentRect
+      ? { width: entry.contentRect.width, height: entry.contentRect.height }
+      : undefined);
+  });
   weResizeObs.observe(canvas);
 }
 
@@ -172,8 +237,13 @@ const gpuFramePinInflight = new Map(); // token -> Promise<boolean>
 function probeGpuFramePin(token, force) {
   const key = String(token || "");
   if (!key) return Promise.resolve(false);
-  const hit = gpuFramePins.get(key);
-  if (!force && hit && Date.now() - hit.at < GPU_FRAME_PIN_TTL_MS) return Promise.resolve(hit.pinned);
+  let hit = gpuFramePins.get(key);
+  // 过期条目当场删：只在命中时判 TTL 而不淘汰，表会随「本次会话看过的场景数」无界增长。
+  if (hit && Date.now() - hit.at >= GPU_FRAME_PIN_TTL_MS) {
+    gpuFramePins.delete(key);
+    hit = undefined;
+  }
+  if (!force && hit) return Promise.resolve(hit.pinned);
   const flying = gpuFramePinInflight.get(key);
   if (flying && !force) return flying;
   const req = apiHead("/scene-frame/" + encodeURIComponent(key))
@@ -233,6 +303,9 @@ function markGpuFramePin(token, pinned) {
 // 控制：同一族还有**反向**一路 —— 壁纸里的播放按钮经 __wp.setMediaControl 回到
 // 宿主 POST /media-control（见 syncMediaControl）；它随数据面一起装、一起卸。
 let mediaTimer = 0;
+// 媒体同步的「代次」：stop/restart 后旧的自调度 tick 必须失效（自调度用 setTimeout，
+// 不能像 setInterval 那样靠一个 id 停掉所有已排队的回调）。
+let mediaSyncGen = 0;
 let mediaSpectrum = null;
 let mediaAudioInstalled = false;   // 音频桥当前是否已装进渲染页
 let mediaNpKey = "";
@@ -343,10 +416,11 @@ function pushMediaSnapshot(frame, m) {
  * 刻意不按「所有合成层」一刀切 —— 不碰任何别的层（水面 / 反射 / 粒子 / 时钟都不受影响）。
  *
  * **可逆**：只改渲染页内存里的 `visible`，并把改过的层记在集合里；恢复采集时逐层还原，
- * 不写盘、不动场景文件。层对象在场景重建后会换新，集合里留的是旧引用 —— 旧对象被回收
- * 即自动失效，新场景会在下一次同步时重新收集（每次同步都会重跑一遍收集）。
+ * 不写盘、不动场景文件。层对象在场景重建后会换新 ⇒ 集合必须用 **WeakSet**：强 Set 会
+ * 把旧场景的 layer（以及它背后的渲染页对象图）钉在父窗口里，而恢复分支只认同一个对象，
+ * 旧条目永远不会被删。弱引用下旧图层随场景一起回收，新场景在下一次同步时重新收集。
  */
-const audioReactiveHidden = new Set();
+const audioReactiveHidden = new WeakSet();
 function syncAudioReactiveLayers(frame, running) {
   try {
     const win = frame && frame.contentWindow;
@@ -481,7 +555,8 @@ function scheduleArtworkFetch(frame, m, artKey, hasArt) {
   }, slow ? MEDIA_ART_SLOW_MS : Math.min(700 * mediaArtTries, 4000));
 }
 function stopMediaSync(frame) {
-  if (mediaTimer) { try { clearInterval(mediaTimer); } catch { /* ignore */ } mediaTimer = 0; }
+  mediaSyncGen += 1;
+  if (mediaTimer) { try { clearTimeout(mediaTimer); } catch { /* ignore */ } mediaTimer = 0; }
   if (mediaArtTimer) { try { clearTimeout(mediaArtTimer); } catch { /* ignore */ } mediaArtTimer = 0; }
   mediaArtTimerSlow = false;
   mediaNpKey = "";
@@ -512,7 +587,10 @@ function startMediaSync(frame) {
   if (selection.audioSource === "off" && selection.mediaIntegration === false) return;
   const wantSpectrum = selection.audioSource !== "off";
   const wantNp = selection.mediaIntegration !== false;
-  mediaTimer = setInterval(() => {
+  const gen = ++mediaSyncGen;
+  const tick = () => {
+    if (gen !== mediaSyncGen) return;
+    try {
     if (!frame.isConnected || !selection.sceneLiveActive) return;
     // 控制面与「有没有在播」无关（见 syncMediaControl），但和数据面同一道设置闸：
     // 关掉「媒体信息」= 不接系统媒体，壁纸按钮便回落渲染页自己的模拟源。
@@ -572,7 +650,21 @@ function startMediaSync(frame) {
         })
         .catch(() => { /* 静默 */ });
     }
-  }, 50);
+    } finally {
+      if (gen === mediaSyncGen) {
+        if (!frame.isConnected) {
+          mediaTimer = 0;
+        } else {
+          // 暂停 / 隐藏 / 被遮挡 / live 未激活时这条链路没有消费者：从 20Hz 降到 1Hz，
+          // 仍能在恢复播放后一秒内回到 50ms；不再每秒 20 次空转（#416 只挡了请求，没挡定时器）。
+          const active = selection.sceneLiveActive && isEffectivelyPlaying()
+            && !(typeof document !== "undefined" && document.hidden);
+          mediaTimer = setTimeout(tick, active ? 50 : 1000);
+        }
+      }
+    }
+  };
+  mediaTimer = setTimeout(tick, 50);
 }
 
 // ── GPU 抓帧主帧（单主帧 + 面积升级制）──────────────────────────────────────

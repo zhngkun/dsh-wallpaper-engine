@@ -26,6 +26,15 @@ const toRgbTriple = (hex) => {
   return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)).join(", ") : "255, 255, 255";
 };
 
+/**
+ * 门控属性是否已经是目标值。只在**真浏览器**上省掉同值 setAttribute（同值写同样会
+ * 产生 MutationRecord，把玻璃表面观察者再排一轮）；判据桩/老引擎没有 getAttribute 时
+ * 一律当作"没写过"，仍然照常写 —— 不改变任何一档的最终 DOM 状态。
+ */
+function glassBodyAttrIs(attr, value) {
+  try { return document.body.getAttribute(attr) === value; } catch { return false; }
+}
+
 /** 每次 applyEffects 调用一次：把每个玻璃面的值算出来并写出，再挂/摘门控属性。 */
 function applyGlass(selection, s, options) {
   // ── 「皮肤在台上」的让路态：整族门控摘掉、本函数一概不挂（互操作块见 src/client.js）──
@@ -109,7 +118,7 @@ function applyGlass(selection, s, options) {
   // 页面让开）**正交**：壁纸只是玻璃的背景来源之一，不是玻璃的前提 —— 否则不设壁纸时
   // 玻璃参数全是死旋钮（用户报障：「页面玻璃效果只有设置壁纸后才生效」）。卸载路径在
   // 玻璃行为层的 disposeGlassLayer 成对撤除（与 -chat / -window / -floaters 同批）。
-  document.body.setAttribute("data-we-glass-page", "on");
+  if (!glassBodyAttrIs("data-we-glass-page", "on")) document.body.setAttribute("data-we-glass-page", "on");
   // ── 玻璃面 × 参数的取值解析（**两态**，由 `glassMode` 说读谁）────────────────────
   //
   // 模型：每个玻璃面的每个参数只有**一个**取值来源 ——
@@ -129,20 +138,33 @@ function applyGlass(selection, s, options) {
   // ⚠️ `param` 仍然要传：它是**声明**而非运行期分支 —— 守卫第 ④ 组拿这些调用点与注册表的
   //   `params` 逐参数对账（"注册表声明了却没接线"= 死旋钮）。能力由这条对账 + 第 ⑬ 组
   //   "写了必须被 CSS 读到"共同保证，不靠手抄的能力表。
-  const glassModeOn = (surface) => {
+  const glassModeOf = (surface) => {
     const rec = selection.glassMode;
-    return !!(rec && typeof rec === 'object' && rec[surface] === 'custom');
+    if (!rec || typeof rec !== 'object') return 'inherit';
+    const v = rec[surface];
+    return (v === 'custom' || v === 'off') ? v : 'inherit';
   };
-  /** 面 × 参数 → 取值：**模式是 custom** 读 profile，否则读全局。
+  /** 面 × 参数 → 取值：**模式是 custom** 读 profile，**off** 取"最实无霜"，否则读全局。
    *
    *  ⚠️ custom 档上**没设过值**（undefined / null / 空串）时仍回落全局：
    *  `conversationColor` 这类键在 schema 里没有默认值，用户只翻开关、没点色板时它
    *  是 undefined；旧写法直接把它交给 `weClampSurfaceColor`，颜色一缺就掉到主题常量
    *  （深色 #0d1524 / 浅色 #ffffff），面板上看着"跟随全局"、实际画的是另一块板。
-   *  回落判据按"有没有值"而不是真假：0 / false 都是合法取值。 */
+   *  回落判据按"有没有值"而不是真假：0 / false 都是合法取值。
+   *
+   *  ⚠️ **off 不改参数**（v10 起）：它只回答"这一面现在用哪套值"，参数留在存档里
+   *  ⇒ 面板从 off 切回自定义时用户原值还在（旧面板的"写死 40/12"已随之退役）。
+   *  off 的目标值是"最实、无霜"：透明度 0 / 模糊 0 —— 与 v9 面板把它写成参数 0
+   *  之后的计算结果逐字节相同（P0 快照与 P3 等价性判据钉住这件事）。 */
   const hasOwnValue = (v) => v !== undefined && v !== null && v !== '';
-  const glassValue = (surface, param, profileValue, globalValue) =>
-    (glassModeOn(surface) && hasOwnValue(profileValue) ? profileValue : globalValue);
+  const glassValue = (surface, param, profileValue, globalValue) => {
+    const mode = glassModeOf(surface);
+    if (mode === 'off') {
+      if (param === 'transparency' || param === 'blur') return 0;
+      return hasOwnValue(profileValue) ? profileValue : globalValue;
+    }
+    return (mode === 'custom' && hasOwnValue(profileValue) ? profileValue : globalValue);
+  };
 
   // ── 设置窗口这个玻璃面的**按面**釉层变量 ────────────────────────────────────────
   // 该面的 CSS 现在读 `var(--we-settings-window-<x>, <原全局表达式>)`（见 glass-css.js 的
@@ -217,12 +239,12 @@ function applyGlass(selection, s, options) {
   // ⇒ 本面**恒挂**门控属性；每个子面唯一的开关是「独立配置」（读自己 vs 跟全局）。
   //   属性保留是因为 CSS 侧的门控是**证书式**的（守卫 ⑨/⑬ 靠它判断"哪些规则画玻璃"），
   //   删属性要动几十条选择器并把两条判据的前提改掉。
-  document.body.setAttribute("data-we-glass-chat", "on");
+  if (!glassBodyAttrIs("data-we-glass-chat", "on")) document.body.setAttribute("data-we-glass-chat", "on");
 
   // 「设置窗口液态玻璃」这个**显示开关**同样不提供（用户口径）：功能由「设置窗口玻璃·独立配置」
   // 接管，行为与开启时逐位一致（本面恒挂门控属性）—— "...都能到原生"的语义重叠随之消失。
   // ── 同 `data-we-glass-chat`：本面**恒挂**门控属性 ──────────────────────────────
-  document.body.setAttribute("data-we-glass-window", "on");
+  if (!glassBodyAttrIs("data-we-glass-window", "on")) document.body.setAttribute("data-we-glass-window", "on");
 
   // 左侧栏液态玻璃：原生左栏（会话列表 / 工作区那一列）默认只是"透明的洞"——壁纸原样
   // 透出，没有霜、也不吃玻璃参数。打开后 CSS 给那一列刷上与其余面板同一张配方表
@@ -350,6 +372,18 @@ function applyGlass(selection, s, options) {
   // 因此随透明度滑杆线性映射 20%–48%：最透档也有可感知色染，往实调颜色越来越浓。
   const sidebarTint = 20 + (100 - Math.min(Math.max(sidebarAlphaPct, 0), 100)) / 100 * 28;
   s.setProperty("--we-sidebar-tint", sidebarTint.toFixed(1) + "%");
+  // 侧栏「跟随全局」：把侧栏那套变量**指向**全局三件套（var() 惰性替换 ⇒ 改「玻璃 /
+  // 玻璃透明度」两侧栏一起变；色相走 --we-follow-tint，按主题取钳制后的玻璃色）。
+  // P4c：这段原先住在玻璃行为层、在 applyGlass 之后又写一遍同一批变量 —— 两个写者各按
+  // 一个键判断，调用顺序一换就静默改语义。现在只有一个写者，`data-we-sidebar-follow`
+  // 属性仍由行为层挂（样式表用它决定釉取哪一份）。
+  if (selection.sidebarFollowGlobal) {
+    s.setProperty("--we-sidebar-blur", "var(--we-blur)");
+    s.setProperty("--we-sidebar-saturate", "var(--we-saturate)");
+    s.setProperty("--we-sidebar-tint", "calc(var(--we-glass-alpha) * 100%)");
+    s.setProperty("--we-sidebar-color", "var(--we-follow-tint)");
+    s.setProperty("--we-sidebar-sheen", "var(--we-sheen-scale, 1)");
+  }
   if (selection.sidebarGlass) document.body.setAttribute("data-we-sidebar-glass", "on");
   else document.body.removeAttribute("data-we-sidebar-glass");
   // 侧栏全透明：独立于「要不要玻璃」的第三态门控 —— 玻璃开着时它把
@@ -376,7 +410,7 @@ function applyGlass(selection, s, options) {
   // ⚠️ 只写**两项**（模糊 / 透明度）：`--we-saturate` / `--we-glass-brightness` 不是可配置
   //    参数（常量）、`--we-surface-tint-*` 是 E2 配方文本、`--we-readability-*` 被判据锁定
   //    ⇒ 其余项逐面独立在"判据不变"下不可达。
-  document.body.setAttribute("data-we-glass-floaters", "on");
+  if (!glassBodyAttrIs("data-we-glass-floaters", "on")) document.body.setAttribute("data-we-glass-floaters", "on");
   // ── **无条件写入** ───────────────────────────────────────────────────────────
   {
     const pct = Number(glassValue("floaters", "transparency", selection.floatersTransparency, selection.glassAlpha)) || 0;
@@ -396,7 +430,7 @@ function applyGlass(selection, s, options) {
   //     与用户实测认可的那版 62% 实底对齐）；
   //   · 独立配置：与其余面同语义（越大越透）⇒ alpha = 1 − pct/100，下限 0.45。
   {
-    const custom = glassModeOn("hoverCard");
+    const custom = glassModeOf("hoverCard") !== 'inherit';
     const pct = Number(glassValue("hoverCard", "transparency", selection.hoverCardTransparency, selection.glassAlpha)) || 0;
     const globalAlpha = Math.min(0.65, Math.max(0.45, 0.45 + (1 - (Number(selection.glassAlpha) || 0) / 100) * 0.2));
     s.setProperty("--we-hovercard-alpha", String(custom ? Math.max(0.45, 1 - pct / 100) : globalAlpha));
@@ -411,7 +445,7 @@ function applyGlass(selection, s, options) {
   // 打开「独立配置」后，滑杆语义与其它面一致（越大越透）⇒ alpha = 1 − pct/100。
   // 模糊照常走 glassValue，默认值 24px（比全局更糊一档，保证预览里的等宽文字可读）。
   {
-    const custom = glassModeOn("filePreview");
+    const custom = glassModeOf("filePreview") !== 'inherit';
     const pct = Number(glassValue("filePreview", "transparency", selection.filePreviewTransparency, selection.glassAlpha)) || 0;
     const globalAlpha = Math.min(1, Math.max(0.25, (Number(selection.glassAlpha) || 0) / 100 || 0.8));
     s.setProperty("--we-file-preview-alpha", String(custom ? Math.max(0.25, 1 - pct / 100) : globalAlpha));
@@ -435,6 +469,37 @@ function applyGlass(selection, s, options) {
   if (contentColor) s.setProperty("--we-content-surface-color", contentColor);
   else s.removeProperty("--we-content-surface-color");
 
+  // ── 文字胶囊（行内代码 / 新会话 / 导航按钮 / 滚动条拇指）────────────────────
+  // v10 起和其它面同一套三态：inherit ⇒ followValues（8px / 白）、custom ⇒ 自己的键、
+  // off ⇒ 去雾（0px）。原先"值即状态"从参数反推，导致「全部跟随」漏掉它、分组落 fallback。
+  {
+    const capBlurRaw = glassValue("capsule", "blur", selection.capsuleBlur, 8);
+    const capBlur = Number(capBlurRaw);
+    s.setProperty("--we-inline-code-blur", String(Number.isFinite(capBlur) ? capBlur : 8) + "px");
+    // 胶囊釉色：三元组形式给 rgba() 槽位（fill 令牌 + 滚动条拇指）。刻意不过
+    // weClampSurfaceColor —— 10% 雾底不是正文面，不进可读性下限（理由见 schema）。
+    const capColorRaw = glassValue("capsule", "color", selection.capsuleColor, "#ffffff");
+    s.setProperty("--we-capsule-tint-rgb", toRgbTriple(
+      /^#[0-9a-f]{6}$/i.test(String(capColorRaw)) ? capColorRaw : "#ffffff"));
+  }
+
+  // ── 真原生门控（区域层 v10）──────────────────────────────────────────────────
+  // 三个「值关」面在 off 档摘掉这里的属性，对应 CSS 规则整组不匹配 ⇒ 回到宿主 / 插件
+  // 原生外观。它们与「要不要玻璃」的总门控正交：总门控照旧恒挂（证书式），
+  // 这里的属性只表达"这一面被用户关掉了"。
+  for (const [id, attr] of [
+    ["floaters", "data-we-off-floaters"],
+    ["thinkingTrigger", "data-we-off-thinking-trigger"],
+    ["capsule", "data-we-off-capsule"],
+  ]) {
+    // 同值 `setAttribute` 也会产生 MutationRecord（玻璃表面观察者会因此再排一轮）——
+    // 与上面几条门控同一个 `glassBodyAttrIs` 判据；`removeAttribute` 对不存在的属性是空操作。
+    if (glassModeOf(id) === "off") {
+      if (!glassBodyAttrIs(attr, "on")) document.body.setAttribute(attr, "on");
+    } else {
+      document.body.removeAttribute(attr);
+    }
+  }
 
 }
 

@@ -33,6 +33,10 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
   .we-rope {
     position: fixed;
     z-index: 996;
+    /* 桌面壳顶栏是一条 -webkit-app-region: drag 的拖拽区：Electron 会把这类矩形从点击区里
+       整块挖掉，叠在里面的拉绳于是没有 hover、拖不动、点不响（收起右侧工具栏时才暴露，
+       #471）。no-drag 把这块矩形挖回来 —— 拉绳本来就要接指针，不能用 initial。 */
+    -webkit-app-region: no-drag;
     width: 52px; height: 57px;
     box-sizing: border-box;
     cursor: grab;
@@ -95,7 +99,7 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
   /* 玻璃皮（data-we-glass-floaters 门内）：底色换玻璃配方、加雾化与玻璃描边。
      依赖的按面变量（--we-floaters-*）由玻璃包行为层写出（ADR-0016 第三刀），
      门在则变量必在（零兜底契约不变）；玻璃行停用 ⇒ 门失效 ⇒ 上面那条基础层兜住。 */
-  body[data-we-glass-floaters] .we-update-notice {
+  body:not([data-we-off-floaters])[data-we-glass-floaters] .we-update-notice {
     background-color: color-mix(in srgb, var(--we-surface-tint-light, #ffffff) calc(var(--we-floaters-alpha) * 90%), var(--we-readability-base) calc(max(var(--we-readability-floor), 0.82) * 100%));
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.03) 40%, rgba(255, 255, 255, 0.01));
     -webkit-backdrop-filter: blur(var(--we-floaters-blur)) saturate(1.2);
@@ -125,6 +129,16 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
      11pt（≈15px，仍略大于正文），行高给 1.5 免得密排发闷。pt 是绝对单位，不吃正文
      0.82em 的缩放，也不会被宿主的字号设置二次放大。 */
   .we-update-notice__callout { font-size: 11pt; line-height: 1.5; }
+  /* 「翠色晨纱(beta新外观)」那条：**从属于 ①、不单独编号**的缩进行 —— 靠缩进 + 左侧色条
+     表明层级，字号比常规条目大一档 + 加粗保持强调。强调色不写在这里 —— 它由组件以
+     --we-accent 内联绑上（全局 UI 令牌，关玻璃也照旧生效，不属于玻璃层的回退面）。 */
+  .we-update-notice__callout--accent {
+    font-size: 12pt;
+    font-weight: 600;
+    border-left: 3px solid currentColor;
+    padding-left: 8px;
+    margin: 4px 0 8px 26px;
+  }
   @media (prefers-reduced-motion: reduce) { .we-update-notice { animation: none !important; } }
 
 
@@ -178,7 +192,7 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
       visibility 0s;
   }
   /* 玻璃皮（门内）：可读性下限配方 + 雾化 + 玻璃描边（变量由玻璃包行为层写出）。 */
-  body[data-we-glass-floaters] .we-repo-panel--open {
+  body:not([data-we-off-floaters])[data-we-glass-floaters] .we-repo-panel--open {
     /* 插件自己的抽屉同样是文字面 → 同一层可读性下限。 */
     background-color: color-mix(in srgb,
       var(--we-readability-base) calc(var(--we-readability-floor) * 100%),
@@ -356,45 +370,11 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
     background: color-mix(in srgb, var(--we-accent, #4f8cff) 86%, var(--we-accent-ink, #000));
     color: var(--we-accent-ink, #fff);
   }
-  /* 壁纸属性入口：页签栏下方独占整行、文字居中、字号与页签标签一致。
-     边框显式写在这里：宿主的中性描边令牌在这套玻璃面板上近乎不可见；
-     颜色取该主题下的文字色（--we-ink：深色主题是浅字、浅色主题是深字）再混 40% 透明，
-     于是两套主题都看得见，且始终与文字同色系而不是另一块灰。
-     不认识 color-mix 时退回宿主那条中性描边。 */
-  /* 高度：固定高 30px + 零纵向内边距会让文字贴边、整枚看着被压扁 ——
-     这里改成由内容与 7px 上下内边距长出来，并显式解掉基类的 height。
-     字号 12px = .we-tabs__tab 的字号（两处要一起改）。 */
-  .we-qp__propsbtn {
-    display: flex; width: 100%; box-sizing: border-box;
-    justify-content: center; padding: 7px 12px;
-    height: auto; line-height: 1.2;
-    font-size: 12px; font-weight: 500;
-    background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.08)) 36%, transparent);
-    border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.35));
-  }
-  @supports (border-color: color-mix(in srgb, currentColor 40%, transparent)) {
-    .we-qp__propsbtn {
-      border-color: color-mix(in srgb, var(--we-ink, currentColor) 40%, transparent);
-    }
-  }
-  /* 「壁纸属性」 + 「创意工坊」并排一行：两个等宽按钮各占一半。 */
-  .we-qp__entryrow { display: flex; gap: 8px; box-sizing: border-box; }
-  .we-qp__entryrow > .we-qp__propsbtn,
-  .we-qp__entryrow > .we-qp__workshopbtn { flex: 1 1 0; width: auto; min-width: 0; }
-  .we-qp__workshopbtn {
-    display: flex; box-sizing: border-box;
-    justify-content: center; padding: 7px 12px;
-    height: auto; line-height: 1.2; font-size: 12px; font-weight: 500;
-    background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.08)) 36%, transparent);
-    border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.35));
-  }
-  .we-qp__workshopbtn.is-on {
-    border-color: var(--we-accent, #4f8cff);
-    background: color-mix(in srgb, var(--we-accent, #4f8cff) 14%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--we-accent, #4f8cff) 24%, transparent);
-    color: var(--we-ink, inherit);
-    font-weight: 600;
-  }
+  /* 壁纸页的二级分段 bar（#503：与「外观与玻璃」页同一个构件 wePmxSubBar）。
+     它不参与弹性分配 —— 壁纸档的滚动链里**唯一**的弹性子节点必须是列表（见上面那段警告）。 */
+  .we-qp__subbar { flex: 0 0 auto; }
+  /* 属性档的空态（图片 / 视频壁纸没有作者属性）：一张小卡 + 一句解释，别让这一档变空。 */
+  .we-qp__propsempty { flex: 0 0 auto; }
   /* 侧栏创意工坊：.we-qp__section 是 flex 列，通用 .we-workshop__search 的 flex:1 1 160px
      在列方向会把搜索框撑成一整块高框（用户实测）。这里收回成固定高的单行输入。 */
   .we-qp__workshop .we-workshop__search {
@@ -419,15 +399,8 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
     position: absolute; right: 4px; bottom: 4px; z-index: 3;
     background: rgba(79, 140, 255, 0.92); color: #fff; border: 0; border-radius: 5px;
   }
-  .we-qp__propsbtn.is-on {
-    border-color: var(--we-accent, #4f8cff);
-    background: color-mix(in srgb, var(--we-accent, #4f8cff) 14%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--we-accent, #4f8cff) 24%, transparent);
-    color: var(--we-ink, inherit);
-    font-weight: 600;
-  }
-  /* 下钻打开时：面板直接占满内容区（**不再有返回按钮那一行** —— 用户口径：
-     那一行多余；同一枚「收起壁纸属性」就在页签下面，收起路径并没有丢）。 */
+  /* 属性档：面板直接占满内容区（#503 之后这档就是二级 bar 的第三档，
+     "收起"由 bar 切回别的档完成 —— 不再有独立的收起按钮那一行）。 */
   .we-qp__propsview { display: flex; flex-direction: column; min-width: 0; }
   .we-qp__propsview--drill { flex: 1 1 auto; min-height: 0; }
   /* 属性下钻的滚动：官方档的页签内容区是「固定高 + overflow:hidden」（宿主契约，见上面
@@ -540,8 +513,10 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
   }
   @keyframes we-qp-prog-slide {
-    0% { left: -40%; }
-    100% { left: 100%; }
+    /* left 是布局属性，多张排队卡同时动会持续触发布局；transform 走合成器。
+       元素宽 40%：-100% 自身 = -40% 容器、+250% 自身 = +100% 容器，位移与旧 left 等价。 */
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(250%); }
   }
   .we-qp__card img {
     position: absolute; inset: 0; width: 100%; height: 100%;
@@ -558,18 +533,32 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
     background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .we-qp__card-type {
-    position: absolute; top: 4px; left: 4px; padding: 1px 5px;
-    font-size: 10px; line-height: 1.45; border-radius: 4px;
-    color: #fff; background: rgba(0, 0, 0, 0.58);
+  .we-qp__card-tags {
+    position: absolute; top: 5px; left: 5px; right: 5px; z-index: 2;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+    pointer-events: none;
   }
-  /* 来源：卡片形态与设置页同形（类型角标下方），行形态退成一行更淡的小字。 */
-  .we-qp__card-source {
-    position: absolute; top: 26px; left: 4px; padding: 1px 5px;
-    font-size: 9px; line-height: 1.4; border-radius: 4px;
-    color: #fff;
-    border: 1px solid rgba(255, 255, 255, 0.28);
+  .we-qp__card-type {
+    position: absolute; top: 5px; left: 5px; z-index: 2;
+    display: inline-flex; align-items: center; box-sizing: border-box;
+    height: 17px; padding: 0 5px; font-size: 9.5px; font-weight: 500; line-height: 1;
+    border-radius: 4px; color: #fff; white-space: nowrap;
+    background: rgba(18, 22, 30, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
     text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  /* 来源：与类型胶囊同高同框并排靠左，解决竖向堆叠占高且纯黑封面上类型角标隐形的问题。 */
+  .we-qp__card-source {
+    position: absolute; top: 5px; left: 5px; z-index: 2;
+    display: inline-flex; align-items: center; box-sizing: border-box;
+    height: 17px; padding: 0 5px; font-size: 9.5px; font-weight: 500; line-height: 1;
+    border-radius: 4px; color: #fff; white-space: nowrap;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
   }
   /* 与设置页同一套实心底色（四类来源各一色）。 */
   .we-qp__card-source--import { background: rgba(61, 74, 92, 0.95); }
@@ -577,9 +566,21 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
   .we-qp__card-source--steam { background: rgba(42, 86, 143, 0.95); }
   .we-qp__card-source--we { background: rgba(125, 82, 38, 0.95); }
   .we-qp__card-badge {
-    position: absolute; top: 4px; right: 4px; padding: 1px 5px;
-    font-size: 10px; line-height: 1.45; border-radius: 4px; font-weight: 600;
+    position: absolute; top: 5px; right: 5px; z-index: 2;
+    display: inline-flex; align-items: center; box-sizing: border-box;
+    height: 17px; padding: 0 5px; font-size: 9.5px; line-height: 1;
+    border-radius: 4px; font-weight: 600; white-space: nowrap;
+    border: 1px solid rgba(255, 255, 255, 0.22);
     color: var(--we-accent-ink, #fff); background: color-mix(in srgb, var(--we-accent, #4f8cff) 88%, transparent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+  .we-qp__card-tags > .we-qp__card-type,
+  .we-qp__card-tags > .we-qp__card-source,
+  .we-qp__card-tags > .we-qp__card-badge {
+    position: static;
+  }
+  .we-qp__card-tags > .we-qp__card-badge {
+    margin-left: auto;
   }
   .we-qp__card-empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -665,7 +666,7 @@ const CSS_QUICK = `  /* ── Rope dock: chibi pull-cord + glass repo drawer �
   /* No backdrop-filter support: near-opaque tinted surface, same policy as the
      settings-window/sidebar fallbacks, so panel text stays readable. */
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-body[data-we-glass-floaters] .we-repo-panel {
+body:not([data-we-off-floaters])[data-we-glass-floaters] .we-repo-panel {
       background-color: color-mix(in srgb, var(--we-surface-tint-light, #ffffff) 92%, transparent);
       backdrop-filter: none; -webkit-backdrop-filter: none;
     }

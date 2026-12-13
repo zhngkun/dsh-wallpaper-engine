@@ -438,8 +438,7 @@ function buildMedia(sel) {
   // 否则会掉进下面的「web 裸 iframe 兼容路径」，浏览器把封面 PNG 当**文档**加载，
   // 按原始尺寸贴在左上角（附件 2）。
   const isStill = sel.type === "image"
-    || (sel.type === "scene" && !isLive && !isSceneVideo)
-    || (sel.type === "web" && !isLive);
+    || (sel.type === "scene" && !isLive && !isSceneVideo);
   if (isLive) {
     reportClientDiag("live-build", "type=" + sel.type + " delay=" + sel.liveBootDelay + " boot=" + bootRestore);
     // 轮换提交不走这里：live 的领养是节点级（staging 容器整体转为新层，
@@ -459,6 +458,11 @@ function buildMedia(sel) {
     scheduleLiveMount(sel, frame, delayMs);
     return poster;
   }
+  // 网页壁纸在 live 不可用（开关关掉 / 失败记忆 / 传输软失败）时也走 poster：
+  // 档 4 = 自定义画面、档 0 = 实时帧缓存 → 作者预览图。**不能**落到 isStill ——
+  // 那里会把 `sel.url`（web 的 url 是入口 HTML 地址）塞进 `<img src>`，浏览器把
+  // HTML 当图片加载，出图来源 / 实时帧 / 自定义画面全部不生效。
+  if (sel.type === "web") return buildLivePoster(sel);
   // The user-chosen fit mode (覆盖/填充/居中/拉伸) applies to every wallpaper
   // type — WE media included (the 适配 control used to be uploads-only).
   // iframes (web wallpapers) don't read object-fit, so they skip the class.
@@ -537,6 +541,9 @@ function buildMedia(sel) {
 // 多挂两张透明 img 只是白占内存。
 const SLIDE_FADE_MS = 600;
 const IMAGE_SLIDES_CACHE = new Map(); // `${id}@${intervalMs}` → { images, intervalMs }
+// 图集清单很小，但键含「周期」⇒ 用户反复调幻灯片秒数会为同一张壁纸攒出多条。
+// 只保留最近 64 条（按插入序 FIFO），不设上限的话浏览器侧会随浏览/调参无界增长。
+const IMAGE_SLIDES_CACHE_MAX = 64;
 // 当前挂着过场层的那一次安装（周期改了要能原地重装，不必重建整层：图片档的层键
 // 只含 type+url，不会因为 `pictureSlideSeconds` 变化而重建）。
 let activeImageSlideshow = null;
@@ -570,6 +577,11 @@ function scheduleImageSlideshow(media, sel) {
     if (images.length < 2) return;
     const entry = { images, intervalMs };
     IMAGE_SLIDES_CACHE.set(cacheKey, entry);
+    while (IMAGE_SLIDES_CACHE.size > IMAGE_SLIDES_CACHE_MAX) {
+      const oldest = IMAGE_SLIDES_CACHE.keys().next().value;
+      if (oldest === undefined) break;
+      IMAGE_SLIDES_CACHE.delete(oldest);
+    }
     if (media.isConnected) installImageSlideshow(media, entry);
   }).catch(() => { /* 图集不可用 ⇒ 保持单图（封面） */ });
 }
